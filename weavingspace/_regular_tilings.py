@@ -32,22 +32,27 @@ import shapely.geometry as geom
 
 from weavingspace import tiling_utils
 
-"""Manually transcoded from javascript implementation of
+"""Collection of functions to setup regular tilings as encoded according to
 
 JE Soto Sánchez, T Weyrich, LH de Figueiredo, A Medeiros e Sá. 2021. An integer
 representation for periodic tilings of the plane with regular polygons Computer
 & Graphics 95 69-80. doi: 10.1016/j.cag.2021.01.007
 
-available at https://chequesoto.info/tiling/. Variable names have been
-python-ised and in many cases changed to more closely reflect weavingspace's
-model of tiling and what we're doing here!
+Code initially manually transcoded from javascript implementation available at
+https://chequesoto.info/tiling/, but substantially modified and rendered more
+pythonic since initial implementation. Variable names have also been python-ised
+and in many cases changed to more closely reflect weavingspace's model of tiling
+and what we're doing here!
 """
 
 num = int | float # convenience for cleaner typing
 
 
 class ArchimedeanMesh:
-  """Convenience class to store information about a tiling."""
+  """Convenience class to store information about a tiling.
+
+  This class equivalent to the Javascript code's ArchMesh.
+  """
 
   def __init__(self):
     self.tvec1 = []
@@ -67,10 +72,13 @@ del s1
 del s2
 
 
-EPS = 1e-4
+EPS = 1e-4  # this set to 1e-3 in original code, 1e-4 seems fine.
+
+# convenience shorthand for root-3 and root-2
 R2 = 2 ** 0.5
 R3 = 3 ** 0.5
 
+# sequence a b c... z aa ab ac ... zz for assigning to tile_id attribute
 TILE_IDS = [
   *string.ascii_lowercase,
   *["".join(x) for x in itertools.product(
@@ -78,33 +86,47 @@ TILE_IDS = [
 ]
 
 # unit vectors in four 30º directions in the first quadrant
-X_BASE = 1, R3/2,  0.5, 0
-Y_BASE = 0,  0.5, R3/2, 1
+DX = 1, R3/2,  0.5, 0
+DY = 0,  0.5, R3/2, 1
 
-# functions for combining arbitrary numbers of arbitrary length vectors
 def vsum(*a:Iterable[num]) -> tuple[num]:
+  """Return element-wise vector sum."""
   return tuple(sum(_) for _ in zip(*a, strict = True))
 
 def vprod(*a:Iterable[num]) -> tuple[num]:
+  """Return element-wise vector product.
+
+  If leading values are scalar they are applied as such, i.e.,
+
+  vprod(5, [1,2,3], [4,5,6]) -> [20,50,90]
+  """
   if isinstance(a[0], Iterable):
     return tuple(math.prod(_) for _ in zip(*a, strict = True))
   return tuple(a[0] * math.prod(_) for _ in zip(*a[1:], strict = True))
 
 def dot(a:Iterable[num], b:Iterable[num]) -> float:
+  """Return dot product, of two vectors."""
   return sum(vprod(a, b))
 
 def norm(it:Iterable[num]) -> float:
+  """Return magnitude of a vector."""
   return math.sqrt(dot(it, it))
 
 def area(a:tuple[num], b:tuple[num]) -> float:
+  """Return area in parallelogram formed by two vectors."""
   A, B = norm(a), norm(b)
   angle = math.acos(dot(a, b) / A / B)
   return A * B * math.sin(angle)
 
 def negate(a:Iterable[num]) -> tuple[num]:
+  """Return negative of a vertex, i.e., (x, y, z) -> (-x, -y, -z)."""
   return tuple(-x for x in a)
 
 def negate_and_extend(a:Iterable[Iterable[num]]) -> tuple[tuple[num]]:
+  """Return vector augmented by appending negation of itself.
+
+  For example (1, 2, 3) -> (1, 2, 3, -1, -2, -3)
+  """
   return (*a, *(negate(x) for x in a))
 
 # Coordinates of the twelve 30º spaced unit vectors expressed as combinations
@@ -148,6 +170,7 @@ CENTROID_OFFSETS = {
 def _get_finalised_unit(unit:"TileUnit",
                         tiles:gpd.GeoSeries,
                         mesh:ArchimedeanMesh) -> "TileUnit":
+  """Return tile unit based on supplied tiles and mesh, also setting CRS  ."""
   unit.tiles = gpd.GeoDataFrame(
     geometry = gpd.GeoSeries(tiles), crs = unit.crs,
     data = {"tile_id": TILE_IDS[:len(tiles)]})
@@ -171,7 +194,7 @@ def _setup_tile_unit(unit:"TileUnit") -> str|None:
   mesh = get_mesh(unit.code)
   if isinstance(mesh, str):
     return mesh
-  if (unit.option is None or 
+  if (unit.option is None or
       unit.option.lower() not in ("base", "dual", "composite")):
     return "Please specify 'base', 'dual' or 'composite' option."
   if unit.option.lower() in ("base", "composite"):
@@ -179,9 +202,10 @@ def _setup_tile_unit(unit:"TileUnit") -> str|None:
              for points in mesh.tiles]
     if unit.option.lower() == "base":
       unit = _get_finalised_unit(unit, polys, mesh)
-    else: # 'composite' i.e., tiles overlaid with their dual
-      # turns out it's much easier to do this by pie-slicing regular polygons
-      # than making polygons and their dual polygons and intersecting them...
+    else: 
+      # 'composite' i.e., tiles overlaid with their dual. Turns out it's easier
+      # to do this by pie-slicing regular polygons than making polygons and
+      # their dual polygons and intersecting them...
       all_polys = []
       for p in polys:
         n = len(p.exterior.coords) - 1
@@ -192,10 +216,16 @@ def _setup_tile_unit(unit:"TileUnit") -> str|None:
     polys = [geom.Polygon([base_to_point(vprod(1/6, xy)) for xy in dual])
              for dual in mesh.dual_tiles]
     unit = _get_finalised_unit(unit, polys, mesh)
+  # now recentre and rescale the tiles
   v1, v2 = base_to_point(mesh.tvec1), base_to_point(mesh.tvec2)
+  # scale from area of translation vector parallelogram
   sf = unit.spacing / math.sqrt(area(v1, v2))
+  # centre on parallelogram
   dxdy = vprod(0.5, vsum(v1, v2))
-  unit.tiles.geometry = unit.tiles.geometry.scale(sf, sf, origin = dxdy)
+  unit.tiles.geometry = (unit.tiles.geometry
+    .translate(-dxdy[0], -dxdy[1])
+    .scale(sf, sf, origin = (0, 0)))
+  # also have to rescale translation vectors
   unit.setup_vectors(vprod(sf, v1), vprod(sf, v2))
   return None
 
@@ -221,36 +251,39 @@ def change_base(a:Iterable[num],
 
 
 def base_to_point(coords:Iterable[int]) -> tuple[float]:
-  """Convert supplied integer coordinates to point in Euclidean space.
+  """Convert supplied coordinates in 30º unit vector space to Euclidean space.
 
   Args:
-    coords (Iterable[int]): 4-tuple of integer coordinates.
+    coords (Iterable[int]): 4-tuple of integer coordinates in 30º unit vector
+      space specified by DX, DY.
 
   Returns:
     tuple[float]: corresponding tuple of coordinates in Euclidean space.
 
   """
-  return sum(vprod(coords, X_BASE)), \
-         sum(vprod(coords, Y_BASE))
+  return sum(vprod(coords, DX)), \
+         sum(vprod(coords, DY))
 
 
 def get_patch(points:Iterable[Iterable[int]],
               t1:Iterable[int],
               t2:Iterable[int],
               n0:int = -1, n1:int = 2) -> set[tuple[int]:int]:
-  """Get a set of all points in local patch defined by t1 and t2.
+  """Get all points in local patch defined by t1, t2, between n0 and n1 offsets.
+
+  All points in a single shell around base parallelogram will be returned for
+  default n0 = -1, n1 = 2.
 
   Args:
     points (Iterable[int]): points in base tile.
     t1 (Iterable[int]): first translation vector.
     t2 (Iterable[int]): second translation vector.
-    n0 (int): lower bound on offset tiles to check in patch.
-    n1 (int): upper bound on offset tiles to check in patch.
+    n0 (int): lower bound on offset tiles to check in patch. Default -1.
+    n1 (int): upper bound on offset tiles to check in patch. Default 2.
 
   Returns:
-    set[tuple[int]:int]: a set of all points in the surrounding patch
-      corresponding to the supplied points displace by the supplied translation
-      vectors.
+    set[tuple[int]]: a set of all points in patch corresponding to supplied
+      points displaced by supplied translation vectors.
 
   """
   patch = set()
@@ -264,11 +297,11 @@ def get_patch(points:Iterable[Iterable[int]],
 
 
 def get_star(v:Iterable[int], patch:Iterable[Iterable[int]]) -> list[int]:
-  """Return direction in which supplied vertex has neighhours in patch.
+  """Return directions in which supplied vertex has neighhours in patch.
 
   Args:
     v (Iterable[int]): vertex to find neighbours of.
-    patch (Iterable[Iterable[int]]): collection of candidate neighbors.
+    patch (Iterable[Iterable[int]]): collection of candidate neighbours.
 
   Returns:
     list[int]: list of directions in which vertex has neighbouring vertices.
@@ -293,18 +326,17 @@ def interior_angle_to_n_sides(angle:int) -> int:
 
   """
   k = abs(angle)
-  return (3 if k == 2
-    else  4 if k == 3
-    else  6 if k == 4
-    else 12 if k == 5
-    else interior_angle_to_n_sides(12 - k) if k >= 6
+  return (3 if k in (2, 10)  #  60º -> triangle
+    else  4 if k in (3,  9)  #  90º -> square
+    else  6 if k in (4,  8)  # 120º -> hexagon
+    else 12 if k in (5,  7)  # 150º -> dodecagon
     else None)
 
 
 def get_face(vertex:Iterable[int],
              heading:int,
              n_sides:int) -> tuple[tuple[int],list[tuple[int]]]:
-  """Return polygon at vertex with given start heading and number of sides.
+  """Return polygon at vertex with given initial heading and number of sides.
 
   Args:
     vertex (Iterable[int]): start vertex.
@@ -318,6 +350,7 @@ def get_face(vertex:Iterable[int],
   J = 12 // n_sides
   face = [vertex]
   for angle in range(0, 12, J):
+    # chain together unit vectors changing angle each step as needed
     p = vsum(face[-1], BASE_COORDS[(heading + angle) % 12])
     face.append(p)
   return face[:-1]
@@ -325,7 +358,7 @@ def get_face(vertex:Iterable[int],
 
 def star_to_faces(star:Iterable[int],
                   vertex:Iterable[int]) -> list[tuple[int]]:
-  """Return centroids and polygons incident on this vertex.
+  """Return polygons incident on this vertex.
 
   Args:
     star (Iterable[int]): directions in 30º increments of edges at this vertex.
@@ -361,8 +394,7 @@ def get_dual_face(star:Iterable[int],
   for left, right in zip(star, [*star[1:], star[0]], strict = True):
     n = interior_angle_to_n_sides((right - left) % 12)
     if n > 0:
-      # scale centre by 6 to align with CENTROID_OFFSET coords
-      corners.append(vsum(vprod(6, centre), CENTROID_OFFSETS[n][left]))
+      corners.append(vsum(centre, CENTROID_OFFSETS[n][left]))
   return corners
 
 
@@ -383,7 +415,7 @@ def is_in_parallelogram(p:Iterable[int], t1:list[int], t2:list[int]) -> bool:
 
   """
   U = change_base(base_to_point(p), base_to_point(t1), base_to_point(t2))
-  return ((U[0] >= -EPS) and (U[0] < 1 - EPS) and 
+  return ((U[0] >= -EPS) and (U[0] < 1 - EPS) and
           (U[1] >= -EPS) and (U[1] < 1 - EPS))
 
 
@@ -400,6 +432,7 @@ def get_mesh(tiling_code:str) -> ArchimedeanMesh:
   if tiling_code not in Symbols:
     return "Unknown code for regular tiling."
   if tiling_code in ["t1002", "j"]:
+    # 4.8.8 tiling is a special case
     return get_488()
   tvec1 = Symbols[tiling_code]["T1"]
   tvec2 = Symbols[tiling_code]["T2"]
@@ -422,7 +455,7 @@ def get_mesh(tiling_code:str) -> ArchimedeanMesh:
         centroids.add(centroid)
         tiles.append(face)
     if is_in_parallelogram(vertex, tvec1, tvec2):
-      dual_tiles.append(get_dual_face(star, vertex))
+      dual_tiles.append(get_dual_face(star, vprod(6, vertex)))
   mesh = ArchimedeanMesh()
   mesh.tvec1 = tvec1
   mesh.tvec2 = tvec2
@@ -443,11 +476,11 @@ def get_488() -> ArchimedeanMesh:
   """
   mesh = ArchimedeanMesh()
   D = R2 / 2  # key unit vector at 45º is (0.707, 0.707)
-  mesh.tvec1 = [  1 + D, 0, 0, 1 + D]
-  mesh.tvec2 = [2 + 2*D, 0, 0,     0]
+  mesh.tvec1 = [     1 + D , 0, 0, 1 + D]
+  mesh.tvec2 = [2 * (1 + D), 0, 0,     0]
   E, N, NE, SE = [1, 0, 0, 0], [0, 0, 0, 1], [D, 0, 0, D], [D, 0, 0, -D]
   mesh.tiles = [
-    [[0, 0, 0, 0], E, vsum(E, N), N],
+    [[0, 0, 0, 0], E, vsum(E, N), N], # square
      [E, vsum(E, N), vsum(E, N, NE), vsum(E, N, NE, E),
       vsum(E, N, NE, E, SE), vsum(E, SE, E, NE), vsum(E, SE, E), vsum(E, SE)]]
   origin      = [      3, 0, 0,       3]
