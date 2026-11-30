@@ -30,7 +30,7 @@ import numpy as np
 import shapely.affinity as affine
 import shapely.geometry as geom
 
-from weavingspace import Symmetries, tiling_utils
+from weavingspace import tiling_utils
 
 if TYPE_CHECKING:
   from weavingspace import Topology
@@ -67,8 +67,9 @@ class Tile:
   edges are in clockwise order and others  are in counter-clockwise order.
   These boolean flags are True if the corresponding Edge is clockwise, False if
   counter-clockwise."""
-  species: tuple[float]
-  """"""
+  species: tuple[tuple[float,...],tuple[float,...],tuple[int,...]]
+  """Tuples of side lengths and angles both in base orientation and reflected
+  and tuple of numbers of sides of neighbouring tiles."""
   label: str
   """tile_id label from the tileable source"""
   geometry: geom.Polygon = None
@@ -89,7 +90,7 @@ class Tile:
   centre: tuple[float]
   """a point centre for the Tile."""
   transitivity_class: int = None
-  """the tile transitivity class of this tile its containing Topology"""
+  """the tile transitivity class of this tile in its containing Topology"""
 
 
   def __init__(self, topology: Topology, ID: int, label: str) -> None:
@@ -105,7 +106,6 @@ class Tile:
     self.corners = []
     self.edges = []
     self.edges_CW = []
-    self.element_type = "t"
     self.species = None
 
 
@@ -126,19 +126,28 @@ class Tile:
 
 
   def _set_species(self) -> None:
+    """Set the tile identifying tuple.
+
+    species is 
+
+      (θ, λ, θ, λ,...) (θ, λ, θ, λ,...) (n, n,...)
+
+    where θ and λ are internal angles and side lengths, and n are numbers of
+    sides of neighbouring tiles. First two tuples are in CW and CCW order sorted
+    lexicographically and cyclically (see cyclic_sort_by() for details). Third
+    tuple is simply sorted (seems sufficient for tilings encountered so far).
+    """
     lengths = tiling_utils.get_side_lengths(self.geometry)
     scale = int(np.floor(np.log10(max(lengths))))
+    # round both lists so we don't get floating point comparison issues.
     lengths = [float(round(x, 6 - scale)) for x in lengths]
     angles = [float(round(a, 3))
               for a in tiling_utils.get_interior_angles(self.geometry)]
     n_sides = self.get_neighbour_side_counts()
     code1 = self.get_code(angles, lengths)
-    s = Symmetries(self.geometry)
-    if s.get_symmetry_group_code()[0] == "D": # reflection symmetric
-      code2 = code1
-    else:
-      code2 = self.get_code(angles[::-1], 
-                            [lengths[-1], *lengths[:-1]][::-1])
+    # could test if polygon is symmetric and set code2 = code1, but that's slow
+    # just assume we need the reversed version
+    code2 = self.get_code(angles[::-1], [lengths[-1], *lengths[:-1]][::-1])
     self.species = (tuple(code1), tuple(code2), tuple(n_sides))
 
 
@@ -153,13 +162,29 @@ class Tile:
   def cyclic_sort_by_first(self,
                            x:list[float],
                            y:list[float]) -> list[tuple[float]]:
-    """Return pairs of three lists cyclic sorted by first list."""
-    options = [(i, (x + x)[i:i+len(x)]) for i in range(len(x))]
-    order = [_[0] for _ in sorted(options, key = lambda x: x[1])]
-    return [(y[i], x[i]) for i in order]
+    """Return pairs of three lists cyclic sorted by first list.
+
+    Cyclic sorting means that, e.g., a sequence of angles 60, 90, 60, 60, 90 is
+    sorted as (60, 60, 90, 60, 90). Find this by making a doubled up copy, i.e.,
+
+      (60, 90, 60, 60, 90, 60, 90, 60, 60, 90)
+
+    then finding start index of subsequence lexicographically first.
+    """
+    double_x, double_y = [*x, *x], [*y, *y]
+    options = {i: double_x[i:i+len(x)] for i in range(len(x))}
+    idx = min(options.items(), key = lambda x: x[1])[0]
+    return [(x, y) for x, y in
+            zip(options[idx], double_y[idx:idx+len(y)], strict = True)]
 
 
   def get_neighbour_side_counts(self) -> list[int]:
+    """Return numbers of sides of neighbouring tiles.
+
+    Returns:
+      list[int]: list of side counts.
+
+    """
     neighbours = [e.left_tile if e.left_tile != self.ID else e.right_tile
                   for e in self.get_edges()]
     return sorted(
@@ -190,6 +215,7 @@ class Tile:
 
 
   def get_corner_IDs_between(self, v1:int, v2:int) -> list[int]:
+    """Return corner IDs between v1 and v2, inclusive."""
     idx1, idx2 = self.corners.index(v1), self.corners.index(v2)
     if idx1 < idx2:
       return self.corners[idx1:(idx2 + 1)]
@@ -244,47 +270,6 @@ class Tile:
     self.edges_CW = [e.right_tile == self.ID for e in self.get_edges()]
 
 
-  def insert_vertex_at(
-      self,
-      v: Vertex,
-      i: int,
-      update_shape: bool = False,
-    ) -> None:
-    """Insert the Vertex into tile at index position i.
-
-    Both corners and edges attributes are updated, and the old edge IDs for
-    removal and the new edge itself are returned to the calling context (the
-    containing Topology) for update of its edges collection. Optionally update
-    the shape attribute.
-
-    This is NOT a generic vertex insertion method: it is only for use during
-    Topology initialisation, and does not guarantee correct maintenance of
-    all tile, edge and vertex relations in the general case---at any rate it
-    has not been tested for this!
-
-    Args:
-      v (Vertex): the Vertex to insert.
-      i (int): index position in current corners after which to insert
-        supplied Vertex.
-      update_shape (bool, optional): if True shape attribute is updated.
-        Defaults to False.
-
-    Returns:
-      tuple: the (tuple) ID of the old edge which should be deleted, and
-        tuple IDs of new edges arising from insertion of this Vertex.
-
-    """
-    self.corners = [*self.corners[:i], v.ID, *self.corners[i:]]
-    old_edge = self.get_edges()[i - 1]
-    # get new edges resulting from insertion in the specified old edge
-    new_edges = old_edge.insert_vertex(v.ID, self.corners[i - 1])
-    self.edges = [
-      *self.edges[:(i-1)], *[e.ID for e in new_edges], *self.edges[i:]]
-    self.set_edge_directions()
-    if update_shape:
-      self.set_shape_from_corners()
-
-
   def get_edge_IDs_including_vertex(
       self,
       v: int,
@@ -314,12 +299,13 @@ class Tile:
     i = self.corners.index(v)
     n = len(self.corners)
     return tiling_utils.get_inner_angle(
-      self.topology.points[self.corners[i-1]].geometry,
+      self.topology.points[self.corners[i - 1]].geometry,
       self.topology.points[self.corners[i]].geometry,
       self.topology.points[self.corners[(i + 1) % n]].geometry)
 
 
   def set_centre(self) -> tuple[float]:
+    """Set a centre tuple for tile."""
     # sadly incentre is not reliable enough here
     xy = self.geometry.centroid
     self.centre = (xy.x, xy.y)
@@ -332,8 +318,9 @@ class Vertex:
   """the containing Topology object."""
   geometry: geom.Point
   """point location of the vertex."""
-  dual_corners: list[tuple[float,float,None]]
-  """corners of dual tile - found one by one hence storage is required."""
+  dual_corners: set[tuple[float,float]]
+  """corners of dual tile. These are identified one at a time, and so must be
+  stored to allow assembly of the dual tile later."""
   dual_tile: geom.Polygon
   """tile centred on this vertex in dual tiling."""
   ID: int
@@ -345,7 +332,8 @@ class Vertex:
   """list of the immediately adjacent other corner IDs. Only required to
   determine if a point is a tiling vertex (when it will have) three or more
   neighbours, so only IDs are stored."""
-  species: tuple[float]
+  species: tuple[tuple[float],tuple[float]]
+  """floating point angles of tile corners cyclically sorted CW and CCW."""
   transitivity_class: int = None
   """transitivity class of the vertex under symmetries of the tiling"""
   is_tiling_vertex: bool = True
@@ -379,7 +367,6 @@ class Vertex:
     self.ID = ID
     self.tiles = []
     self.neighbours = []
-    self.element_type = "v"
     self.dual_corners = set()
     self.dual_tile = None
 
@@ -402,7 +389,7 @@ class Vertex:
     """Set a unique species signature used in symmetry checking.
 
     Two sequences of angles between incident edges, sorted lexicographically are
-    returned one the reverse of the order so that reflection symmetries can be
+    returned one the reverse order so that reflection symmetries can be
     checked. For example, if a vertex has sequence of angles 60, 30, 90, 90, 90,
     the two sequences will be (30, 90, 90, 90, 60) and (30, 60, 90, 90, 90).
 
@@ -479,19 +466,6 @@ class Vertex:
     self.tiles = [self.tiles[i] for i in cw_order]
 
 
-  def is_interior(self) -> bool:
-    """Test if vertex is completely enclosed by its incident Tiles.
-
-    Based on summing the interior angles of the incident tiles at this vertex.
-
-    Returns:
-        bool: True if vertex is completely enclosed by incident Tiles.
-
-    """
-    return abs(360 - sum([t.angle_at(self.ID) for t in self.get_tiles()])) \
-                     < tiling_utils.RESOLUTION
-
-
   def _order_of_pts_cw_around_centre(
       self,
       pts: list[tuple[float,float]],
@@ -552,11 +526,16 @@ class Edge:
   """the tile to the left of the edge traversed from its first to its last
   vertex. Exterior edges of the tiles in a Topology will not have a left_tile.
   """
-  species: int # pending something better
+  species: tuple[tuple[float],tuple[float]]
+  """flattened sequence x1, y1, x2, y2... etc. of x, y positions of corners
+  along edge, after rotation to orient it along x-axis starting at (0, 0).
+  Mirrored so that reflection symmetries can be checked."""
   transitivity_class: int = None
   """transitivity class of the edge under symmetries of the tiling"""
   centre: tuple[float]
+  """representative centre point as x, y tuple."""
   geometry: geom.LineString
+  """LineString of the edge."""
 
 
   def __init__(self, topology:Topology, corners:list[int]) -> None:
@@ -577,7 +556,6 @@ class Edge:
     self.set_geometry()
     self.set_centre()
     self.ID = len(self.topology.edges)
-    self.element_type = "e"
 
 
   def __str__(self) -> str:
@@ -596,6 +574,11 @@ class Edge:
 
 
   def _set_species(self) -> None:
+    """Set a pair of floating point x,y coordinate sequences along edge.
+
+    The first pair are always (0, 0) so dropped; and the last y is always 0, so
+    also dropped. For an edge with no corners the tuple will be (length, ).
+    """
     angle = self.get_bearing()
     v0, v1 = list(self.geometry.coords)
     length = np.hypot(v1[0] - v0[0], v1[1] - v0[1])
@@ -676,7 +659,12 @@ class Edge:
 
 
   def get_bearing(self) -> float:
-    """Return bearing of edge from vertex to vertex in degrees."""
+    """Return bearing of edge from vertex to vertex in degrees.
+
+    Returns:
+      float: bearing in degrees of edge.
+
+    """
     v0, v1 = list(self.geometry.coords)
     return np.degrees(np.arctan2(v1[1] - v0[1], v1[0] - v0[0]))
 
