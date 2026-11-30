@@ -22,6 +22,8 @@ SOFTWARE.
 """
 
 import copy
+import itertools
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -107,6 +109,7 @@ class Tileable:
       self._setup_default_tileable()
     else:
       self.prototile = self.get_prototile_from_vectors()
+      self._reselect_tiles_by_vectors()
       self._setup_regularised_prototile()
 
 
@@ -136,14 +139,14 @@ class Tileable:
     for v in list(args):
       vectors = [*vectors, (-v[0], -v[1])]
     if len(vectors) == 4:
-      i = [1, 0, -1,  0]
-      j = [0, 1,  0, -1]
+      i = 1, 0, -1,  0
+      j = 0, 1,  0, -1
       self.vectors = {
         (i, j): v for i, j, v in zip(i, j, vectors, strict = True)}
     else:
-      i = [ 0,  1,  1,  0, -1, -1]
-      j = [ 1,  0, -1, -1,  0,  1]
-      k = [-1, -1,  0,  1,  1,  0]
+      i =  0,  1,  1,  0, -1, -1
+      j =  1,  0, -1, -1,  0,  1
+      k = -1, -1,  0,  1,  1,  0
       self.vectors = {
         (i, j, k): v for i, j, k, v in zip(i, j, k, vectors, strict = True)}
 
@@ -354,6 +357,36 @@ class Tileable:
     ]
 
 
+  def _get_raw_reducer(self) -> Callable:
+    """Return function to reduce Euclidean coords to tiling coords."""
+    basis = np.transpose(np.array(
+      self.get_vectors()[:2], dtype = float))
+    def raw_reducer(pt:tuple[float]) -> tuple[float]:
+      return np.linalg.inv(basis) @ np.array([pt[0], pt[1]], dtype = float)
+    return raw_reducer
+
+
+  def _reselect_tiles_by_vectors(self) -> None:
+    """Reselect tiles to better fit the tiling's transformation vectors.
+
+    Works by finding tiling coordinates of tile centres, and if they lie outside
+    -0.5 to 0.5 offset by vectors to ensure tile centres are in that range.
+    """
+    rr = self._get_raw_reducer()
+    offsets = [-np.round(rr((p.centroid.x, p.centroid.y)))
+               for p in self.tiles.geometry]
+    vecs = self.get_vectors()[:2]
+    tiles = []
+    for dxy, t in zip(offsets, self.tiles.geometry, strict = True):
+      dx = dxy[0] * vecs[0][0] + dxy[1] * vecs[1][0]
+      dy = dxy[0] * vecs[0][1] + dxy[1] * vecs[1][1]
+      tiles.append(affine.translate(t, dx, dy))
+    self.tiles = gpd.GeoDataFrame(
+      geometry = gpd.GeoSeries(tiles), crs = self.crs,
+      data = {"tile_id": tiling_utils.TILE_IDS[:len(tiles)]})
+    self._setup_regularised_prototile(override = True)
+
+
   def get_local_patch(
       self,
       r:int = 1,
@@ -374,64 +407,46 @@ class Tileable:
         of 'layers'.
 
     """
-    # a dictionary of all the vectors we need, starting with (0, 0)
-    three_vecs = len(next(iter(self.vectors.keys()))) == 3
-    vecs = {(0, 0, 0): (0, 0)} if three_vecs else {(0, 0): (0, 0)}
-    steps = r if three_vecs else r * 2
-    # a dictionary of the last 'layer' of added vectors
-    last_vecs = copy.deepcopy(vecs)
-    # get the translation vectors in a dictionary indexed by coordinates
-    # we keep track of the sum of vectors using the (integer) coordinates
-    # to avoid duplication of moves due to floating point inaccuracies
-    vectors = self.get_vectors(as_dict = True)
-    for i in range(steps):
-      new_vecs = {}
-      for k1, v1 in last_vecs.items():
-        for k2, v2 in vectors.items():
-          # add the coordinates to make a new key...
-          new_key = tuple([k1[i] + k2[i] for i in range(len(k1))])
-          # if we haven't reached here before store the actual vector
-          if new_key not in vecs:
-            new_vecs[new_key] = (v1[0] + v2[0], v1[1] + v2[1])
-      # extend the vectors and set the last layer to the set just added
-      vecs = vecs | new_vecs
-      last_vecs = new_vecs
-    if not include_0:  # throw away the identity vector
-      vecs.pop((0, 0, 0) if three_vecs else (0, 0))
+    def vsum(v1:tuple[int|float], v2:tuple[int|float]) -> tuple[int|float]:
+      return tuple(x + y for x, y in zip(v1, v2, strict = True))
+
+    if len(self.vectors) == 6:
+      # 3-vector case includes moves on lattice that wind up in same place. So
+      # use translation vectors indexed by coords to avoid duplicates.
+      vecs = {(0, 0, 0): (0, 0)}
+      stops = {(0, 0, 0): (0, 0)} # last shell of added vectors
+      vs = self.get_vectors(as_dict = True)
+      for _i in range(r):
+        new_stops = {}
+        for k1, v1 in stops.items():
+          for k2, v2 in vs.items():
+            new_key = vsum(k1, k2)
+            if new_key not in vecs:
+              new_stops[new_key] = vsum(v1, v2)
+        # extend vectors and set last shell to stops just added
+        vecs = vecs | new_stops
+        stops = new_stops
+    else: # 2-vector case is simpler - we just need 'square' around (0, 0)
+      vecs = {}
+      coords = itertools.product(range(-r, r+1), range(-r, r+1))
+      vs = self.get_vectors()
+      for coord in list(coords):
+        vecs[coord] = (coord[0] * vs[0][0] + coord[1] * vs[1][0],
+                       coord[0] * vs[0][1] + coord[1] * vs[1][1])
+    # sort by steps from origin (and dispose of keys)
+    vecs = [v for k, v in
+      sorted(vecs.items(), key = lambda kv: sum(x**2 for x in kv[0]))]
+    if not include_0: vecs = vecs[1:] # throw away origin
     ids, tiles = [], []
-    # we need to add the translated prototiles in order of their (Manhattan)
-    # distance from tile 0, esp. in the square case, i.e. something like this:
-    #
-    #      5 4 3 4 5
-    #      4 2 1 2 4
-    #      3 1 0 1 3
-    #      4 2 1 2 4
-    #      5 4 3 4 5
-    #
-    # this is important for topology detection, where filtering back to the
-    # local patch of radius 1 is simplified if prototiles have been added in
-    # this order. We use vector index tuples not euclidean distances because
-    # this is more robust to odd effects for non-convex tiles
-    extent = self.get_prototile_from_vectors().loc[0, "geometry"]
-    extent = affine.scale(extent,
-                          2 * r + tiling_utils.RESOLUTION,
-                          2 * r + tiling_utils.RESOLUTION)
-    vector_lengths = {index: np.sqrt(sum([_ ** 2 for _ in index]))
-                      for index in vecs}
-    ordered_vector_keys = [k for k, v in sorted(vector_lengths.items(),
-                                                key = lambda item: item[1])]
-    for k in ordered_vector_keys:
-      v = vecs[k]
-      if geom.Point(v[0], v[1]).within(extent):
-        ids.extend(self.tiles.tile_id)
-        tiles.extend(
-          self.tiles.geometry.apply(affine.translate, xoff = v[0], yoff = v[1]))
+    for v in vecs:
+      ids.extend(self.tiles.tile_id)
+      tiles.extend(
+        self.tiles.geometry.apply(affine.translate, xoff = v[0], yoff = v[1]))
     return gpd.GeoDataFrame(
       data = {"tile_id": ids}, crs=self.crs,
       geometry = gpd.GeoSeries(tiles))
 
 
-  # applicable to both TileUnits and WeaveUnits
   def inset_tiles(
       self,
       inset:float = 0) -> "Tileable":
@@ -439,7 +454,7 @@ class Tileable:
 
     Works by applying a negative buffer of specfied size to all tiles.
     Tiles that collapse to zero area are removed and the tile_id
-    attribute updated accordingly.
+    attribute updated accordingly. Applicable to tiles and weaves.
 
     NOTE: this method is likely to not preserve the relative area of tiles.
 
