@@ -28,7 +28,6 @@ import inspect
 import itertools
 import string
 from collections import defaultdict
-from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple
 
 import geopandas as gpd
@@ -42,7 +41,6 @@ from weavingspace import (
   Symmetries,
   Tile,
   Tileable,
-  Transform,
   Vertex,
   tiling_utils,
 )
@@ -83,7 +81,7 @@ and searching collections of simple data types like ints is quicker than doing
 so for collections of complex objects.
 """
 
-# All two letter pairs of the alphabet for labelling: this many labels will
+# All two letter pairs of the alphabet for labelling: this many labels should
 # never be needed!
 LABELS = \
   list(string.ascii_uppercase) + ["".join(x) for x in
@@ -107,7 +105,7 @@ class CheckPoint(NamedTuple):
   """A crude identifier of geometrically different elements"""
 
 
-class Isometry():
+class Isometry:
   """Convenience wrapper for a found isometry."""
 
   type: str
@@ -115,9 +113,9 @@ class Isometry():
   centre: tuple[float]
 
   def __init__(self, _type: str, _angle: float, _centre: tuple[float]):
-    self.type = _type
-    self.angle = _angle
-    self.centre = _centre
+    self.type = _type      # "rotation" or "reflection"
+    self.angle = _angle    # angle or rotation or of mirror
+    self.centre = _centre  # centre of rotation, or point on mirror line
 
   def __str__(self) -> str:
     return " ".join([f"{self.type} {np.degrees(self.angle):.1f}º",
@@ -128,7 +126,13 @@ class Isometry():
 
 
 class Topology:
-  """Class to represent topology of a Tileable object.
+  """Class to construct topology of a Tileable object.
+
+  Not a stable final representation, i.e., some attributes are used during
+  construction, and may not be valid when construction is complete. The primary
+  point of construction is simply to label tiles, vertices, and edges by their
+  transitivity class, information which can then be used by the
+  `transform_geometry()` methods to construct new Tileables.
 
   NOTE: It is important that Tileable.get_local_patch return elements in
   translated copies in consistent sequence, i.e. if there are (say) four tiles,
@@ -139,35 +143,37 @@ class Topology:
 
   tileable: Tileable = None
   """Tileable on which the topology will be based."""
-  tiles: dict[int, Tile]
+  tiles: dict[int:Tile]
   """dictionary of Tiles in the topology. Initially we use polygons returned by
   Tileable.get_local_patch to 'scaffold' building the topology and then throw
   them away and use the Tileable's vectors to identify symmetries thereafter"""
   n_tiles: int
-  """number of tiles in the base Tileable (retained for convenience)"""
-  points: dict[int, Vertex]
+  """number of tiles in base Tileable (retained for convenience)"""
+  points: dict[int:Vertex]
   """dictionary of all points (vertices and corners) in the tiling, keyed by
   Vertex ID"""
   dual_centres: list[int]
   """list of IDs of vertices that can yield a dual tiling."""
-  edges: dict[int, Edge]
+  edges: dict[int:Edge]
   """dictionary of tiling edges, keyed by Edge ID"""
-  edges_by_corners: dict[tuple[int,...], Edge]
+  edges_by_corners: dict[tuple[int,...]:Edge]
   """dictionary of tiling edges keyed by corner list tuples"""
   reducer: Callable
-  """function to project map space coordinates to fractional part of their
-  coordinates in basis vector space"""
+  """function to project Euclidean coordinates to fractional part of their
+  coordinates in basis vector space, i.e., where those coordinates are in the
+  base tiling parallelogram"""
   check_points: dict
   """dictionary of points derived from tile elements used for symmetry checking
   keyed by projected location in basis vector coordinate space"""
   isometries: set[Isometry]
+  """symmetries of the tiling identified during Topology construction"""
   orbits: defaultdict[set[str]] = None
   """assignment of element ids to orbits under tiling symmetries"""
-  tile_transitivity_classes: list[tuple[int]]
+  tile_transitivity_classes: list[list[str]]
   """list of lists of tile IDs in each transitivity class"""
-  vertex_transitivity_classes: list[list[int]]
+  vertex_transitivity_classes: list[list[str]]
   """list of lists of vertex IDs in each transitivity class"""
-  edge_transitivity_classes: list[list[tuple[int]]]
+  edge_transitivity_classes: list[list[str]]
   """list of lists of edge IDs in each transitivity class"""
   debug: dict[str,int]|None = 0
   """level of detail requested in debug messages"""
@@ -180,7 +186,7 @@ class Topology:
 
     Initialisation by Topology(None) allows for step-by-step construction for
     debugging. The order of initialisation steps is obvious enough, but also
-    fragile to changes, so take care before considering any changes.
+    fragile to changes, so take care when considering changes.
 
     Args:
       unit (Tileable): Tileable whose topology is required.
@@ -226,9 +232,9 @@ class Topology:
 
 
   def _setup_reducer(self) -> None:
-    """Return a function to get coordinates in unit basis vector space.
+    """Set a function to get coordinates in unit basis vector space.
 
-    Returned function projects coordinates in the map space onto 'residual'
+    The function projects coordinates in the map space onto 'residual'
     coordinates in a unit square ([0,1],[0,1]), which are locations in the
     vector-basis space of the tiling. Locations at the same position within
     Tileables across a map have the same location in the projected space, and
@@ -248,14 +254,6 @@ class Topology:
       return (float(round(fraction[0], max(6 - scale, 0))),
               float(round(fraction[1], max(6 - scale, 0))))
     self.reducer = reducer
-
-
-  def _get_raw_reducer(self) -> Callable:
-    basis = np.transpose(np.array(
-      self.tileable.get_vectors()[:2], dtype = float))
-    def raw_reducer(pt:tuple[float]) -> tuple[float]:
-      return np.linalg.inv(basis) @ np.array([pt[0], pt[1]], dtype = float)
-    return raw_reducer
 
 
   def _initialise_points_into_tiles(self, debug:int = 0) -> None:
@@ -323,23 +321,25 @@ class Topology:
     for tile in self.tiles.values():
       if debug > 1:
         print(f"Checking for vertices incident on Tile {tile.ID}")
-      corners = []
-      # we need current shape (not yet set) to check for incident vertices
+      # need current shape (not yet set) to check for incident vertices
       shape = geom.Polygon([c.geometry for c in tile.get_corners()])
+      tile_centre = tiling_utils.get_incentre(shape)
+      tile_centre = (round(tile_centre.x, 5), round(tile_centre.y, 5))
       # get points incident on tile boundary, not already in tile corners
       new_points = [v for v in self.points.values()
                     if v.ID not in tile.corners and
                     v.geometry.distance(shape) <= 2 * tiling_utils.RESOLUTION]
       # iterate over sides of tile to see which side vertex is incident on
+      corners = []
       for c1, c2 in tile.get_corner_pairs():
         to_insert = []
         if len(new_points) > 0:
           if debug > 2:
             print(f"{[v.ID for v in new_points]} incident on tile")
-          ls = geom.LineString([self.points[c1].geometry, 
-                                self.points[c2].geometry])
-          to_insert = [v for v in new_points
-                       if v.geometry.distance(ls) <= 2 * tiling_utils.RESOLUTION]
+          ls = geom.LineString([self.points[c1].centre, self.points[c2].centre])
+          to_insert = [
+            v for v in new_points
+            if v.geometry.distance(ls) <= 2 * tiling_utils.RESOLUTION]
           if len(to_insert) > 0:
             # sort by distance along side
             d_along = sorted([(ls.line_locate_point(v.geometry), v)
@@ -349,9 +349,7 @@ class Topology:
         for (v1, v2) in itertools.pairwise(all_points):
           self.points[v1].add_tile(tile.ID)
           self.points[v1].add_neighbour(v2)
-          c = tiling_utils.get_incentre(shape)
-          c = (round(c.x, 5), round(c.y, 5))
-          self.points[v1].dual_corners.add(c)
+          self.points[v1].dual_corners.add(tile_centre)
           if debug > 2:
             print(f"Adding Tile {tile.ID}, neighbour Vertex{v2} to Vertex {v1}")
         corners.extend(all_points[:-1])
@@ -370,10 +368,9 @@ class Topology:
   def _setup_edges(self, debug:int = 0) -> None:
     """Set up tiling edges.
 
-    Vertices in the core are classified as tiling vertices or not. Then edges
-    are created by traversing tile corner lists. Edges are stored once only by
-    checking for edges in the reverse direction already stored. Edge right and
-    left tiles are initialised. Finally tile edge direction lists are set up.
+    Edges are created by traversing tile corner lists. Edges are stored once
+    only by checking for edges in reverse direction already stored. Edge right
+    and left tiles are initialised. Finally tile edge direction lists are set.
 
     Args:
       debug (int): verbosity of debugging messages.
@@ -400,14 +397,13 @@ class Topology:
       print(f"Adding edges from Tile {tile.ID}")
     tile.edges = []
     vertices = tile.get_corners()
-    # finding ints in lists is much faster than finding Vertex objects
-    # hence we use lists of IDs not Vertex objects
     if len(vertices) > 1:
       for v1, v2 in zip(vertices, [*vertices[1:], *vertices[:1]], strict = True):
         corners = tuple(c for c in tile.get_corner_IDs_between(v1.ID, v2.ID))
         if debug > 2:
           print(f"Checking for edge {corners=}")
         if corners not in self.edges_by_corners:
+          # check for reverse edge already stored
           r_corners = corners[::-1]
           if debug > 2:
             print(f"Checking for reverse edge {r_corners=}")
@@ -429,44 +425,31 @@ class Topology:
 
 
   def _cleanup_after_initialisation(self) -> None:
+    """Remove tiles, vertices, edges not longer needed.
+
+    First set species attribute of all tiles, vertices and edges. Then whittle
+    elements back to minimal unique set based on translation vectors. Use these
+    to construct check points for symmetry checking.
+    """
     for t in self.tiles.values():
       if self.n_tiles > t.ID:
         t._set_species()
-      else:
+      else: # tile species known from initial labelling
         t.species = self.tiles[t.ID % self.n_tiles].species
     for v in self.points.values():
       v._set_species()
     for e in self.edges.values():
       e._set_species()
-    uniques, t_lookup, v_lookup, e_lookup = \
-      self._get_uniques_and_names_lookups()
-    # relabelling is easier to reason about if we 'over-relabel' even if we
-    # are going to dispose of some of these elements a bit later...
-    # relabel elements in tiles
-    # for t in self.tiles.values():
-    #   # only relabel tiles we are keeping because some member edges
-    #   # may not have lookups if they clashed with a vertex or tile
-    #   if self.n_tiles <= t.ID:
-    #     continue
-    #   t.corners = [v_lookup[v] for v in t.corners]
-    #   t.edges = [e_lookup[e] for e in t.edges]
-    # # relabel elements in vertices
-    # for v in self.points.values():
-    #   v.neighbours = [v_lookup[v] for v in v.neighbours]
-    #   v.tiles = [t_lookup[t] for t in v.tiles]
-    # # relabel elements in edges
-    # for e in self.edges.values():
-    #   e.left_tile = None if e.left_tile is None else t_lookup[e.left_tile]
-    #   e.right_tile = None if e.right_tile is None else t_lookup[e.right_tile]
-    #   e.corners = tuple(v_lookup[v] for v in e.corners)
-    #   e.vertices = tuple(v_lookup[v] for v in e.vertices)
-    # now drop the duplicates
+    uniques = self._get_uniques()
+    # reduce tiles down to the uniques just identified
     self.tiles = {t.ID: t for t in uniques if isinstance(t, Tile)}
-    # self.points = {v.ID: v for v in uniques if isinstance(v, Vertex)}
+    # and vertices and edges down to those incident on the tiles - this is a
+    # minimal set, but we keep them all for geometry transformation and for
+    # more human-readable labelled diagrams of the tileable unit
     self.points = {v.ID: v for v in self.vertices_in_tiles(self.tiles)}
-    # self.edges = {e.ID: e for e in uniques if isinstance(e, Edge)}
     self.edges = {e.ID: e for e in self.edges_in_tiles(self.tiles)}
-    # and build checkpoints dictionary from what's left
+    # build checkpoints dictionary from what's left - this is a minimal set
+    # to be used in symmetry checking
     self.check_points = {}
     self._add_check_points(self.points, "v")
     self._add_check_points(self.edges, "e")
@@ -475,20 +458,18 @@ class Topology:
     self._setup_orbits()
 
 
-  def _get_uniques_and_names_lookups(self):
+  def _get_uniques(self) -> list[Tile|Vertex|Edge]:
+    """Return list of unique elements based on tiling coords of centres."""
     uniques = defaultdict(list)
-    t_lookups, v_lookups, e_lookups = {}, {}, {}
     for t in self.tiles.values():
       xy = self.reducer(t.centre)
       uniques[xy].append(t)
-      t_lookups[t.ID] = uniques[xy][0].ID
     for v in self.points.values():
       xy = self.reducer(v.centre)
       if xy in uniques and not isinstance(uniques[xy][0], Vertex):
         # this shouldn't happen!
         continue
       uniques[xy].append(v)
-      v_lookups[v.ID] = uniques[xy][0].ID
     for e in self.edges.values():
       xy = self.reducer(e.centre)
       if xy in uniques and not isinstance(uniques[xy][0], Edge):
@@ -497,13 +478,14 @@ class Topology:
         # initialisation has its indicative centre at a vertex location!
         continue
       uniques[xy].append(e)
-      e_lookups[e.ID] = uniques[xy][0].ID
-    return [x[0] for x in uniques.values()], t_lookups, v_lookups, e_lookups
+    # only want the first one in each list
+    return [x[0] for x in uniques.values()]
 
 
   def _add_check_points(self,
                         elements: dict[Vertex|Edge|Tile],
                         prefix: str) -> None:
+    """Add dictionary of elements to check points dictionary."""
     for e in elements.values():
       xy0 = e.centre
       xy = self.reducer(xy0)
@@ -511,6 +493,10 @@ class Topology:
 
 
   def _setup_orbits(self) -> None:
+    """Initialise all elements into their own singleton orbit.
+
+    This ensures no isolates are left after symmetry checking.
+    """
     self.orbits = defaultdict(set)
     for xy, element in self.check_points.items():
       self.orbits[xy].add(element.id)
@@ -552,7 +538,7 @@ class Topology:
     for centre in self.check_points.values():
       # edges can only be centre of 180º rotations - more checks here are
       # possible based on symmetries of a tile shape or on degree sequence at
-      # a vertex, but checking for those would be a lot more work
+      # a vertex, but checking for those would be more work - this one is easy
       if centre.id[0] == "e" and order != 2:
         continue
       found = True
@@ -564,7 +550,7 @@ class Topology:
         px, py = pt.xy[0] - centre.xy[0], pt.xy[1] - centre.xy[1]
         pt_dash = self.reducer(
           (m[0][0] * px + m[0][1] * py + centre.xy[0],
-          m[1][0] * px + m[1][1] * py + centre.xy[1]))
+           m[1][0] * px + m[1][1] * py + centre.xy[1]))
         # this might be overkill, but id[0] check rules out when a point from
         # one element type projects to the basis-vector coordinates of another
         if (pt_dash in self.check_points and
@@ -587,10 +573,9 @@ class Topology:
           print(f"FOUND {angle * 180/np.pi:.1f} rotation in {centre.id}")
         new_isometries.add(Isometry("Rotation", angle, centre.xy))
         break # we only need to find one
-    if len(new_isometries) > 0:
-      self.isometries = self.isometries | new_isometries
-      if debug > 1:
-        print(f"Symmetries found: {new_isometries}")
+    self.isometries = self.isometries | new_isometries
+    if debug > 1:
+      print(f"Symmetries found: {new_isometries}")
     return found
 
 
@@ -606,12 +591,11 @@ class Topology:
     """
     if debug > 0:
       print("Checking Reflection symmetries...")
-    for mirror in self.get_potential_mirrors():
+    for m in self.get_potential_mirror_transforms():
+      angle = np.acos(m[0][0]) / 2
       if debug > 1:
-        print(f"Checking Reflection angle {mirror * 180 / np.pi:.1f}º")
+        print(f"Checking Reflection angle {np.degrees(angle):.1f}º")
       new_isometries = set()
-      cos, sin = np.cos(2 * mirror), np.sin(2 * mirror)
-      m = ((cos, sin), (sin, -cos))
       for centre in self.check_points.values():
         found = True
         mappings = defaultdict(set)
@@ -630,8 +614,7 @@ class Topology:
             found = False
             if debug > 2:
               if pt_dash in self.check_points:
-                print(f"""{centre.id:3} MISMATCH {pt}
-             {self.check_points[pt_dash]}""")
+                print(f"{centre.id:3} MISMATCH {pt} {self.check_points[pt_dash]}")
               else:
                 print(f"{centre.id:3} REDUCED-XY {pt_dash} NOT FOUND for {pt.id}")
             break
@@ -639,13 +622,12 @@ class Topology:
           for k, v in mappings.items():
             self.orbits[k] = self.orbits[k].union(*v)
           if debug > 2:
-            print(f"FOUND reflection in {centre.id} {mirror * 180/np.pi:.1f}")
-          new_isometries.add(Isometry("Reflection", mirror, centre.xy))
+            print(f"FOUND reflection in {centre.id} {np.degrees(angle):.1f}")
+          new_isometries.add(Isometry("Reflection", angle, centre.xy))
           break
-      if len(new_isometries) > 0:
-        self.isometries = self.isometries | new_isometries
-        if debug > 1:
-          print(f"Symmetries found: {new_isometries}")
+      self.isometries = self.isometries | new_isometries
+      if debug > 1:
+        print(f"Symmetries found: {new_isometries}")
 
 
   def _reflection_match(self, sp1:CheckPoint, sp2:CheckPoint) -> bool:
@@ -657,24 +639,31 @@ class Topology:
     return sp1.species[0] == sp2.species[1] and sp1.species[2] == sp2.species[2]
 
 
-  def get_potential_mirrors(self) -> set[float]:
-    """Return set of bearings of potential reflection mirrors."""
+  def get_potential_mirror_transforms(self) -> set[float]:
+    """Return transformation matrices for reflections parallel/perp to edges.
+
+    Return these as transformation matrices because floating point calculations
+    eventually applied are based on these, so rounding done to eliminate
+    duplicates is better done here, rather than on angles involved.
+    """
+    def _reflection_matrix(x):
+      """Return transformation matrix for reflection in mirror at angle x."""
+      cos, sin = round(np.cos(2 * x), 6), round(np.sin(2 * x), 6)
+      return ((cos, sin), (sin, -cos))
     # reflections can only be tiling symmetries if they are in mirror lines
     # that are also mirrors of tiles, or parallel/perpendicular to edges
     t_mirrors = itertools.chain.from_iterable(
-      [[t.angle
-        for t in Symmetries(t.geometry).get_reflections()]
-        for t in self.tiles.values()])
-    t_mirrors = {
-      float(round(((a + 360) % 180) * np.pi / 180, 5)) for a in t_mirrors}
-    e_mirrors_parallel = [e.get_bearing() for e in self.edges.values()]
-    e_mirrors_perp = [b + 90 for b in e_mirrors_parallel]
-    e_mirrors_parallel = {float(round(((a + 360) % 180) * np.pi / 180, 5))
-                          for a in e_mirrors_parallel}
-    e_mirrors_perp = {float(round(((a + 360) % 180) * np.pi / 180, 5))
-                      for a in e_mirrors_perp}
-    return t_mirrors.intersection(e_mirrors_perp).union(e_mirrors_parallel)
-
+      [[t.angle for t in Symmetries(t.geometry).get_reflections()]
+                for t in self.tiles.values()])
+    t_mirrors = {_reflection_matrix(((a + 360) % 180) * np.pi / 180)
+                 for a in t_mirrors}
+    e_parallel = [e.get_bearing() for e in self.edges.values()]
+    e_perp = [b + 90 for b in e_parallel]
+    e_parallel = {_reflection_matrix(((a + 360) % 180) * np.pi / 180)
+                  for a in e_parallel}
+    e_perp = {_reflection_matrix(((a + 360) % 180) * np.pi / 180)
+              for a in e_perp}
+    return t_mirrors | e_perp | e_parallel
 
 
   def _label_elements(self) -> None:
@@ -690,9 +679,8 @@ class Topology:
     self.vertex_transitivity_classes = []
     self.edge_transitivity_classes = []
     self.tile_transitivity_classes = []
-    # networkx connected components function is a convenient way to assemble
-    # orbits from the sets of unique ids - each orbit is a connected component
-    # of element IDs
+    # networkx.connected_components() is a convenient way to assemble orbits
+    # from sets of ids: each orbit is a connected component of element IDs
     element_sets = nx.connected_components(
       nx.from_edgelist(
         itertools.chain.from_iterable(
@@ -712,10 +700,9 @@ class Topology:
     for i, orbit in enumerate(self.vertex_transitivity_classes):
       for element_id in orbit:
         self.points[int(element_id[1:])].transitivity_class = LABELS[i]
-    # generate the dual based on the vertices assigned a class so far
+    # record the vertices that are needed to form the dual
     self.dual_centres = [k for k, v in self.points.items()
                          if v.transitivity_class is not None]
-    # self._setup_dual_tiles()
     # then ensure all vertices are assigned a transitivity class
     for v in self.points.values():
       if v.transitivity_class is None:
@@ -820,13 +807,20 @@ class Topology:
     return [t for t in tiles if t is not None]
 
 
-  def get_dual_tile_unit(self):
+  def get_dual_tile_unit(self) -> Tileable:
+    """Return dual tileable unit of this topology's tileable.
+
+    Returns:
+      Tileable: a Tileable unit representing dual of the Topology's tiling.
+
+    """
     dual_tile_unit = copy.deepcopy(self.tileable)
     dual_tiles = self._get_vertex_dual_tiles()
     dual_tile_unit.tiles = gpd.GeoDataFrame(
       geometry = gpd.GeoSeries(dual_tiles), crs = self.tileable.crs,
       data = {"tile_id": tiling_utils.TILE_IDS[:len(dual_tiles)]})
-    dual_tile_unit._setup_regularised_prototile(True)
+    dual_tile_unit._reselect_tiles_by_vectors()
+    dual_tile_unit._setup_regularised_prototile(override = True)
     return dual_tile_unit
 
 

@@ -110,7 +110,7 @@ def _plot_tiles(topo: Topology, ax: plt.Axes) -> plt.Axes:
 
   """
   topo._get_tile_geoms().plot(column = "transitivity_class",
-    ax = ax, ec = "#444444", lw = 0.5, alpha = 0.25, cmap = "Greys")
+    ax = ax, ec = "#444444", lw = 0.5, alpha = 0.5, cmap = "Blues")
   return ax
 
 
@@ -126,7 +126,7 @@ def _plot_tile_centres(topo: Topology, ax: plt.Axes) -> plt.Axes:
 
   """
   for tile in topo.tiles.values():
-    ax.annotate(tile.label, xy = tile.centre,
+    ax.annotate(tile.label, xy = tile.centre, color = "r",
                 ha = "center", va = "center", fontsize = "x-large")
   return ax
 
@@ -216,5 +216,5 @@ def _plot_dual_tiles(
   dual = topo.get_dual_tile_unit()
   dual.tiles.geometry.buffer(
     -dist / 4, join_style = "mitre", cap_style = "square").plot(
-      ax = ax, fc = "g", alpha = 0.25)
+      ax = ax, fc = "r", alpha = 0.2)
   return ax
