@@ -538,12 +538,10 @@ def _setup_archimedean_3_3_3_3_6(unit:TileUnit) -> None:
   t = h / 2
   w = 2 * t / R3
   hexagon = tiling_utils.get_regular_polygon(h, 6)
-  tri = tiling_utils.get_regular_polygon(t, 3)
-  tri_u = affine.translate(tri,  0, 4*t/3)
-  tri_d = affine.rotate(tri_u, 180, origin = (0, t))
-  triangles = [tri_u]
-  triangles.append(affine.translate(tri_u, w, 0))
-  triangles.append(affine.translate(tri_d, w, 0))
+  tri = affine.translate(tiling_utils.get_regular_polygon(t, 3), 0, 4*t/3)
+  triangles = [tri]
+  triangles.append(affine.translate(triangles[-1], w, 0))
+  triangles.append(affine.rotate(triangles[-2], -60, (0, 0)))
   triangles.append(affine.translate(triangles[-2],  w/2, -t))
   triangles.append(affine.translate(triangles[-2],  w/2, -t))
   triangles.append(affine.translate(triangles[-2], -w/2, -t))
