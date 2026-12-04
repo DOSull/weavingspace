@@ -109,7 +109,6 @@ class Tileable:
       self._setup_default_tileable()
     else:
       self.prototile = self.get_prototile_from_vectors()
-      self._reselect_tiles_by_vectors()
       self._setup_regularised_prototile()
 
 

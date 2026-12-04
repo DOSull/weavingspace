@@ -38,7 +38,7 @@ import shapely.geometry as geom
 
 from weavingspace import (
   Edge,
-  Symmetries,
+  # Symmetries,
   Tile,
   Tileable,
   Vertex,
@@ -652,11 +652,12 @@ class Topology:
       return ((cos, sin), (sin, -cos))
     # reflections can only be tiling symmetries if they are in mirror lines
     # that are also mirrors of tiles, or parallel/perpendicular to edges
-    t_mirrors = itertools.chain.from_iterable(
-      [[t.angle for t in Symmetries(t.geometry).get_reflections()]
-                for t in self.tiles.values()])
-    t_mirrors = {_reflection_matrix(((a + 360) % 180) * np.pi / 180)
-                 for a in t_mirrors}
+    t_mirrors = set() # not sure if the tile symmetries are needed
+    # t_mirrors = itertools.chain.from_iterable(
+    #   [[t.angle for t in Symmetries(t.geometry).get_reflections()]
+    #             for t in self.tiles.values()])
+    # t_mirrors = {_reflection_matrix(((a + 360) % 180) * np.pi / 180)
+    #              for a in t_mirrors}
     e_parallel = [e.get_bearing() for e in self.edges.values()]
     e_perp = [b + 90 for b in e_parallel]
     e_parallel = {_reflection_matrix(((a + 360) % 180) * np.pi / 180)

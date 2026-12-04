@@ -48,15 +48,6 @@ TILE_IDS = [
 R2 = 2 ** 0.5
 R3 = 3 ** 0.5
 
-# these tilings now delegated to _regular_tilings with lookup for compatibility
-CHAVEY_LOOKUP = { # from Sá e Sá where possible
-  "a": "stu",   "b": "nps_1", "c": "np_3",  "d": "tu_1",  "e": "uw_2",
-  "f": "vw_2",  "g": "t3058", "h": "pu_1",  "i": "uw_1",  "j": "pt",
-  "k": "tuw_1", "l": "qr",    "m": "luw_1", "n": "hp_1",  "o": "gm_1",
-  "p": "ptu_1", "q": "t4107", "r": "lw",    "s": "tuw_5", "t": "lmst",
-  "u": "lmu",
-}
-
 
 """Functions for setting up a TileUnit with various tile geometries.
 
@@ -264,60 +255,6 @@ def _setup_square_slice(unit:TileUnit) -> str|None:
     geometry = gpd.GeoSeries(slices))
   unit.setup_vectors((0, unit.spacing), (unit.spacing, 0))
   return None
-
-# def _get_radially_sliced_polygon(
-#     shape:geom.Polygon,
-#     n_slices:int,
-#     offset:float,
-#   ) -> gpd.GeoSeries:
-#   """Return a number of 'pie slices' of the supplied polygon as a GeoSeries.
-
-#   Args:
-#     shape (geom.Polygon): the polygon to slice up.
-#     n_slices (int): the desired number of slices.
-#     offset (float): a linearly scaled positional offset for the starting point
-#       point of the slices. 0 is at the first vertex. 1 is halfway between that
-#       and the next vertex. -1 is halfway between 0 and the previous vertex.
-
-#   Returns:
-#       gpd.GeoSeries: a set of slice polygons.
-
-#   """
-#   n_sides = len(shape.exterior.coords) - 1
-#   if abs(offset) > 1:
-#     offset = offset % 1
-#   offset = (offset * n_sides / n_slices / 2
-#             if n_slices >= n_sides
-#             else offset / 2)
-#   # the values in along are denominated in 'side counts' i.e. they run from
-#   # 0 to the number of sides, with e.g., 2.5 halfway along the 3rd side
-#   along = [n_sides * i / n_slices + offset for i in range(n_slices)]
-#   along = [*along, n_sides + along[0]]
-#   # the cut points
-#   boundary = geom.LineString(shape.exterior.coords)
-#   points = [line_interpolate_point(
-#     boundary, (a % n_sides) / n_sides, normalized = True) for a in along]
-#   # the corners of the original polygon
-#   corners = tiling_utils.get_corners(shape)
-#   slices = []
-#   # now we iterate over the list of values in along and in points in parallel
-#   # checking if any cut point has 'skipped' a corner when the integer part
-#   # of the values from the along list will be different
-#   for a1, a2, p1, p2 in zip(along[:-1],  along[1:],
-#                            points[:-1], points[1:], strict = True):
-#     if math.floor(a1) == math.floor(a2):
-#       # two cut points on same polygon edge, so make the slice
-#       slices.append(geom.Polygon([p1, p2, (0, 0)]))
-#     else:
-#       # there are one or more corners between the cut points so get them
-#       skipped_corners = corners[math.ceil(a1):math.ceil(a2)]
-#       # but discard any that are close to the cut points to avoid duplicates
-#       skipped_corners = [
-#         c for c in skipped_corners
-#         if not (np.isclose(c.distance(p1), 0, rtol = 1e-6, atol = 1e-6)
-#              or np.isclose(c.distance(p2), 0, rtol = 1e-6, atol = 1e-6))]
-#       slices.append(geom.Polygon([p1, *skipped_corners, p2, (0, 0)]))
-#   return gpd.GeoSeries(slices)
 
 
 def _setup_stripes(unit:TileUnit) -> str|None:
@@ -607,15 +544,15 @@ def _setup_archimedean_3_3_3_3_6(unit:TileUnit) -> None:
   triangles = [tri_u]
   triangles.append(affine.translate(tri_u, w, 0))
   triangles.append(affine.translate(tri_d, w, 0))
-  triangles.append(triangles[-2],  w/2, -t)
-  triangles.append(triangles[-2],  w/2, -t)
-  triangles.append(triangles[-2], -w/2, -t)
-  triangles.append(triangles[-2], -w/2, -t)
-  triangles.append(triangles[-1], -w  ,  0)
+  triangles.append(affine.translate(triangles[-2],  w/2, -t))
+  triangles.append(affine.translate(triangles[-2],  w/2, -t))
+  triangles.append(affine.translate(triangles[-2], -w/2, -t))
+  triangles.append(affine.translate(triangles[-2], -w/2, -t))
+  triangles.append(affine.translate(triangles[-1], -w  ,  0))
   polys = [hexagon, *triangles]
-  unit.setup_vectors((-wdth/2, 3*hght), (2*wdth, 2*hght), (5*wdth/2, -hght))
+  unit.setup_vectors((-w/2, 3*t), (2*w, h), (5*w/2, -t))
   unit.tiles = gpd.GeoDataFrame(
-    data = {"tile_id": list("abcdefghi")}, crs = unit.crs,
+    data = {"tile_id": TILE_IDS[:len(polys)]}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
 
 
@@ -725,7 +662,7 @@ def _setup_archimedean_4_6_12(unit:TileUnit) -> None:
   polys = [dodecagon, sq2, hex1, sq1, hex2, sq3]
   unit.setup_vectors((             0,    d + s  ),
                      ((d + s) * R3/2,  d/2 + s/2),
-                     ((d + s) * R3/2, -d/2 + s/2))
+                     ((d + s) * R3/2, -d/2 - s/2))
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list("abcdef")}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
@@ -1640,47 +1577,24 @@ def _setup_chavey(unit:TileUnit) -> str|None:
   a bunch of other tilings. Unfortunately, their proper codes are unwieldy such
   as 3.3.3.4.4;3.3.4.3.4;4.4.4.4.
   """
+  CHAVEY_LOOKUP = { # from Sá e Sá where possible
+    "a": "stu",   "b": "nps_1", "c": "np_3",  "d": "tu_1",  "e": "uw_2",
+    "f": "vw_2",  "g": "t3058", "h": "pu_1",  "i": "uw_1",  "j": "pt",
+    "k": "tuw_1", "l": "qr",    "m": "luw_1", "n": "hp_1",  "o": "gm_1",
+    "p": "ptu_1", "q": "t4107", "r": "lw",    "s": "tuw_5", "t": "lmst",
+    "u": "lmu",
+  }
+
   if any(k not in unit.__dict__ for k in ["code"]):
     return "Chavey tilings require a letter code to be be supplied."
   if unit.code in CHAVEY_LOOKUP:
     unit.code = CHAVEY_LOOKUP[unit.code]
     unit.tiling_type = "regular"
     _setup_regular_tile_unit(unit)
-  elif unit.code in "gq":
-      globals()[f"_setup_chavey_{unit.code}"](unit)
   else:
     unit.base_shape = TileShape.HEXAGON
     return "No valid Chavey tiling code ('a' to 'u') supplied."
   return None
-
-
-def _setup_chavey_q(unit:TileUnit) -> None:
-  d = unit.spacing
-  h = d * R3 / (2 + R3)
-  t = h / 2
-  s = h / R3
-  hex = tiling_utils.get_regular_polygon(h, 6)
-  sq = tiling_utils.get_regular_polygon(s, 4)
-  sq1 = affine.translate(sq, 0, t + s/2)
-  squares = [affine.rotate(sq1, a, (0, 0)) for a in range(0, 360, 60)]
-  squares.append(affine.translate(sq, -d/2, d/2))
-  tri = tiling_utils.get_regular_polygon(t, 3)
-  tri1 = affine.translate(tri, 0, h/2 + t/3)
-  tri1 = affine.rotate(tri1, 90, (-s/2, h/2))
-  tris = [affine.rotate(tri1, a, (0, 0)) for a in range(0, 360, 60)]
-  tri2 = affine.translate(tri, 0, d/2 + t/3)
-  tris.extend([affine.rotate(tri2, a, (0, 0)) for a in (30, 60, 210, 240)])
-  tris[-1] = affine.translate(tris[-1], -d, 0)
-  polys = [hex, *squares, *tris]
-  polys2 = list(polys)
-  polys2[:7] = [affine.rotate(p, 30, (0, 0)) for p in polys2[:7]]
-  polys2[8:14] = [affine.rotate(p, 30, (0, 0)) for p in polys2[8:14]]
-  polys.extend([affine.translate(p, 0, d) for p in polys2])
-  polys = [affine.translate(p, s/4, -d/2) for p in polys]
-  unit.setup_vectors((d, 0), (0, 2 * d))
-  unit.tiles = gpd.GeoDataFrame(
-    data = {"tile_id": TILE_IDS[:36]}, crs = unit.crs,
-    geometry = gpd.GeoSeries(polys))
 
 
 def _setup_2_uniform(unit:TileUnit) -> str|None:
