@@ -30,6 +30,8 @@ import numpy as np
 import shapely.affinity as affine
 import shapely.geometry as geom
 
+from weavingspace import tiling_utils
+
 """Collection of functions to setup tilings that can be specified based on
 polyforms. See https://geospatialstuff.com/posts/2026/12/04/ for an explanation
 (based on an earlier iteration of the code).
@@ -90,6 +92,8 @@ def _setup_tile_unit(unit:"TileUnit") -> str|None:
     geometry = gpd.GeoSeries(forms),
     data = {"tile_id": [TILE_IDS[i-1] for i in ids]})
   unit.tiles = unit.tiles.dissolve(by = "tile_id", as_index = False)
+  unit.tiles.geometry = gpd.GeoSeries([
+    tiling_utils.get_clean_polygon(p) for p in unit.tiles.geometry])
   bb = unit.tiles.geometry.total_bounds
   cxy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
   sf = unit.spacing / (len(forms) ** 0.5)
