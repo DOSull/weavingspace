@@ -37,7 +37,12 @@ import shapely.affinity as affine
 import shapely.geometry as geom
 from shapely import line_interpolate_point
 
-from weavingspace import TileShape, tiling_utils, _regular_tilings
+from weavingspace import (
+  TileShape,
+  tiling_utils,
+  _polyform_tilings,
+  _regular_tilings
+)
 
 TILE_IDS = [
   *string.ascii_lowercase,
@@ -184,11 +189,35 @@ def _setup_cairo(unit:TileUnit) -> str|None:
 
 
 def _setup_regular_tile_unit(unit:TileUnit) -> str|None:
+  """Set up a regular tile unit from the catalogues encoded by Sanchéz et al.
+
+  See _regular_tilings.py, https://geospatialstuff.com/posts/2026/11/15/, and
+
+  JE Soto Sánchez, T Weyrich, LH de Figueiredo, A Medeiros e Sá. 2021. An
+  integer representation for periodic tilings of the plane with regular polygons
+  Computers & Graphics 95 69-80. doi: 10.1016/j.cag.2021.01.007
+
+  for details.
+
+  This delegating function is also a pass-through for 'chavey' tilings which are
+  now delgated to _regular_tilings.py.
+
+  Returns:
+    str|None: str if there is some error to report. None if all is OK.
+
+  """
   if any(k not in unit.__dict__ for k in ["code"]):
     return ("""Regular tiling requires code parameter.""")
+  # base, dual and composite options available: set to 'base' if not supplied.
   if "option" not in unit.__dict__:
     unit.__dict__["option"] = "base"
   return _regular_tilings._setup_tile_unit(unit)
+
+
+def _setup_polyform_tile_unit(unit:TileUnit) -> str|None:
+  if any(k not in unit.__dict__ for k in ["form", "pattern"]):
+    return ("""Polyform tiling requires form and pattern parameters.""")
+  return _polyform_tilings._setup_tile_unit(unit)
 
 
 def _setup_hex_slice(unit:TileUnit) -> str|None:
@@ -215,7 +244,6 @@ def _setup_hex_slice(unit:TileUnit) -> str|None:
     return ("""Hex slice tiling requires both n and offset values
             to be supplied.""")
   hexagon = tiling_utils.get_regular_polygon(unit.spacing, 6)
-  # slices = _get_radially_sliced_polygon(hexagon, unit.n, unit.offset)
   slices = tiling_utils.get_radially_sliced_polygon(hexagon, unit.n, unit.offset)
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list(TILE_IDS)[:unit.n]},
@@ -247,7 +275,6 @@ def _setup_square_slice(unit:TileUnit) -> str|None:
     return ("""Square slice tiling requires both n and offset values
             to be supplied.""")
   square = tiling_utils.get_regular_polygon(unit.spacing, 4)
-  # slices = _get_radially_sliced_polygon(square, unit.n, unit.offset)
   slices = tiling_utils.get_radially_sliced_polygon(square, unit.n, unit.offset)
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list(TILE_IDS)[:unit.n]},
@@ -525,7 +552,7 @@ def _setup_archimedean(unit:TileUnit) -> str|None:
 # Note that where possible in the functions that follow the following short
 # variable names are used:
 #  t for height of triangles
-#  s for height of squares
+#  e for height of squares (which is also edge length of all tiles)
 #  h for height of hexagons
 #  o for height of octagons
 #  d for height of dodecagons
@@ -536,19 +563,19 @@ def _setup_archimedean_3_3_3_3_6(unit:TileUnit) -> None:
   """Set up (3.3.3.3.6)."""
   h = unit.spacing * np.sqrt(3/7)
   t = h / 2
-  w = 2 * t / R3
+  e = 2 * t / R3
   hexagon = tiling_utils.get_regular_polygon(h, 6)
   tri = affine.translate(tiling_utils.get_regular_polygon(t, 3), 0, 4*t/3)
   triangles = [tri]
-  triangles.append(affine.translate(triangles[-1], w, 0))
+  triangles.append(affine.translate(triangles[-1], e, 0))
   triangles.append(affine.rotate(triangles[-2], -60, (0, 0)))
-  triangles.append(affine.translate(triangles[-2],  w/2, -t))
-  triangles.append(affine.translate(triangles[-2],  w/2, -t))
-  triangles.append(affine.translate(triangles[-2], -w/2, -t))
-  triangles.append(affine.translate(triangles[-2], -w/2, -t))
-  triangles.append(affine.translate(triangles[-1], -w  ,  0))
+  triangles.append(affine.translate(triangles[-2],  e/2, -t))
+  triangles.append(affine.translate(triangles[-2],  e/2, -t))
+  triangles.append(affine.translate(triangles[-2], -e/2, -t))
+  triangles.append(affine.translate(triangles[-2], -e/2, -t))
+  triangles.append(affine.translate(triangles[-1], -e  ,  0))
   polys = [hexagon, *triangles]
-  unit.setup_vectors((-w/2, 3*t), (2*w, h), (5*w/2, -t))
+  unit.setup_vectors((-e/2, 3*t), (2*e, h), (5*e/2, -t))
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": TILE_IDS[:len(polys)]}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
@@ -556,14 +583,14 @@ def _setup_archimedean_3_3_3_3_6(unit:TileUnit) -> None:
 
 def _setup_archimedean_3_3_3_4_4(unit:TileUnit) -> None:
   """Set up (3.3.3.4.4)."""
-  s = unit.spacing / np.sqrt(1 + R3)
-  t = s * R3/2
-  square = tiling_utils.get_regular_polygon(s, 4)
+  e = unit.spacing / np.sqrt(1 + R3)
+  t = e * R3/2
+  square = tiling_utils.get_regular_polygon(e, 4)
   tri = tiling_utils.get_regular_polygon(t, 3)
-  tri_up = affine.translate(tri, 0, t/3 + s/2)
+  tri_up = affine.translate(tri, 0, t/3 + e/2)
   tri_dn = affine.rotate(tri_up, 180, origin = (0, 0))
   polys = [square, tri_up, tri_dn]
-  unit.setup_vectors((s/2, s+t), (s, 0), (s/2, -s-t))
+  unit.setup_vectors((e/2, e + t), (e, 0), (e/2, -e - t))
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list("abc")}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
@@ -571,20 +598,20 @@ def _setup_archimedean_3_3_3_4_4(unit:TileUnit) -> None:
 
 def _setup_archimedean_3_3_4_3_4(unit:TileUnit) -> None:
   """Set up (3.3.4.3.4)."""
-  s = unit.spacing/2/np.cos(np.pi/12)
-  t = s * R3/2
-  square = tiling_utils.get_regular_polygon(s, 4)
+  e = unit.spacing/2/np.cos(np.pi/12)
+  t = e * R3/2
+  square = tiling_utils.get_regular_polygon(e, 4)
   tri = tiling_utils.get_regular_polygon(t, 3)
   tri1 = affine.translate(tri, 0, -2*t/3)
   tri2 = affine.rotate(tri1,  180, origin = (0, -t))
   tri3 = affine.rotate(tri1,  150, origin = (0,  0))
   tri4 = affine.rotate(tri1, -150, origin = (0,  0))
-  sq1 = affine.translate(square, s/2, -s/2)
+  sq1 = affine.translate(square, e/2, -e/2)
   sq1 = affine.rotate(sq1,   30, origin = (0, 0))
   sq2 = affine.rotate(sq1, -150, origin = (0, 0))
   polys = [tri2, tri1, sq2, tri4, tri3, sq1]
-  polys = [affine.translate(p, 0, t - s/2) for p in polys]
-  unit.setup_vectors((t + s/2,  t + s/2), (t + s/2, -t - s/2))
+  polys = [affine.translate(p, 0, t - e/2) for p in polys]
+  unit.setup_vectors((t + e/2,  t + e/2), (t + e/2, -t - e/2))
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list("abcdef")}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
@@ -593,20 +620,20 @@ def _setup_archimedean_3_3_4_3_4(unit:TileUnit) -> None:
 def _setup_archimedean_3_4_6_4(unit:TileUnit) -> None:
   """Set up (3.4.6.4)."""
   h = unit.spacing / (1 + R3) * R3
-  s = h / R3
+  e = h / R3
   t = h / 2
   hexagon = tiling_utils.get_regular_polygon(h, 6)
-  square = tiling_utils.get_regular_polygon(s, 4)
+  square = tiling_utils.get_regular_polygon(e, 4)
   tri = tiling_utils.get_regular_polygon(t, 3)
-  sq1 = affine.translate(square, 0, s/2 + t)
+  sq1 = affine.translate(square, 0, e/2 + t)
   sq2 = affine.rotate(sq1,  60, origin = (0, 0))
   sq3 = affine.rotate(sq1, -60, origin = (0, 0))
   tri1 = affine.translate(tri, 0, 4*t/3)
   tri2 = affine.translate(tri, 0, 4*t/3)
-  tri1 = affine.rotate(tri1,  90, origin = (-s/2, t))
-  tri2 = affine.rotate(tri2, -90, origin = ( s/2, t))
+  tri1 = affine.rotate(tri1,  90, origin = (-e/2, t))
+  tri2 = affine.rotate(tri2, -90, origin = ( e/2, t))
   polys = [hexagon, sq2, tri1, sq1, tri2, sq3]
-  unit.setup_vectors((0, h + s), (t + 3*s/2,  t + s/2), (t + 3*s/2, -t - s/2))
+  unit.setup_vectors((0, h + e), (t + 3*e/2,  t + e/2), (t + 3*e/2, -t - e/2))
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list("abcdef")}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
@@ -616,12 +643,13 @@ def _setup_archimedean_3_6_3_6(unit:TileUnit) -> None:
   """Set up (3.6.3.6)."""
   h = unit.spacing * R3/2
   t = h / 2
+  e = t * 2/R3
   hexagon = tiling_utils.get_regular_polygon(h, 6)
   tri = tiling_utils.get_regular_polygon(t, 3)
   tri1 = affine.translate(tri, 0, 4*t/3)
   tri2 = affine.rotate(tri1, 180, (0, 0))
   polys = [hexagon, tri1, tri2]
-  unit.setup_vectors((t*2/R3,  h), (t*2/R3, -h))
+  unit.setup_vectors((e,  h), (e, -h))
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list("abc")}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
@@ -646,21 +674,21 @@ def _setup_archimedean_3_12_12(unit:TileUnit) -> None:
 def _setup_archimedean_4_6_12(unit:TileUnit) -> None:
   """Set up (4.6.12)."""
   d = unit.spacing * (2 + R3) / (3 + R3)
-  s = d / (2 + R3)
-  h = s * R3
+  e = d / (2 + R3)
+  h = e * R3
   dodecagon = tiling_utils.get_regular_polygon(d, 12)
   hexagon = tiling_utils.get_regular_polygon(h, 6)
-  square = tiling_utils.get_regular_polygon(s, 4)
-  sq1 = affine.translate(square, 0, s/2 + d/2)
+  square = tiling_utils.get_regular_polygon(e, 4)
+  sq1 = affine.translate(square, 0, e/2 + d/2)
   sq2 = affine.rotate(sq1,  60, origin = (0, 0))
   sq3 = affine.rotate(sq1, -60, origin = (0, 0))
   hex1 = affine.translate(hexagon, 0, h/2 + d/2)
   hex1 = affine.rotate(hex1,  30, origin = (0, 0))
   hex2 = affine.rotate(hex1, -60, origin = (0, 0))
   polys = [dodecagon, sq2, hex1, sq1, hex2, sq3]
-  unit.setup_vectors((             0,    d + s  ),
-                     ((d + s) * R3/2,  d/2 + s/2),
-                     ((d + s) * R3/2, -d/2 - s/2))
+  unit.setup_vectors((             0,    d + e  ),
+                     ((d + e) * R3/2,  d/2 + e/2),
+                     ((d + e) * R3/2, -d/2 - e/2))
   unit.tiles = gpd.GeoDataFrame(
     data = {"tile_id": list("abcdef")}, crs = unit.crs,
     geometry = gpd.GeoSeries(polys))
@@ -669,10 +697,10 @@ def _setup_archimedean_4_6_12(unit:TileUnit) -> None:
 def _setup_archimedean_4_8_8(unit:TileUnit) -> None:
   """Set up (4.8.8)."""
   o = unit.spacing
-  s = o / (1 + R2)
+  e = o / (1 + R2)
   octagon = tiling_utils.get_regular_polygon(o, 8)
-  square = tiling_utils.get_regular_polygon(s, 4)
-  square = affine.translate(square, 0, (o + s) / 2)
+  square = tiling_utils.get_regular_polygon(e, 4)
+  square = affine.translate(square, 0, (o + e) / 2)
   square = affine.rotate(square, 45, origin = (0, 0))
   polys = [octagon, square]
   unit.setup_vectors((0, o), (o, 0))
@@ -687,210 +715,38 @@ def _setup_hex_colouring(unit:TileUnit) -> str|None:
   The supplied unit must have unit.n set.
 
   Args:
-    unit (TileUnit): the TileUnit to setup.
+    unit (TileUnit):  the TileUnit to setup.
 
   """
+  HEX_COLOURINGS = {
+    2: ((1,2),), 3: ((1,0), (2,3)), 4: ((1,0), (2,3), (4,0)),
+    5: ((1,2,3), (0,4,5)), 6: ((1,2,3,0), (0,4,5,6)),
+    7: ((1,2,0), (3,4,5), (6,7,0)), 8: ((1,2,0), (3,4,5), (6,7,0), (0,8,0)),
+    9: ((0,1,0), (0,2,3), (4,5,6), (0,7,8), (0,9,0)),
+    10:((1,2,3,0),(4,5,6,7), (8,9,10,0)),
+    11:((1,2,3,4),(0,5,6,7), (8,9,10,11)),
+    12:((0,1,2,3,4),(0,5,6,7,8), (9,10,11,12,0)),
+    13:((1,2,3,4,0),(5,6,7,8,9), (10,11,12,13,0)),
+    14:((0,1,2,3,0),(0,4,5,6,7), (8,9,10,11,0), (0,12,13,14,0)),
+    15:((0,1,2,3,4,5),(0,6,7,8,9,10), (11,12,13,14,15,0)),
+    16:((0,1,0,0), (0,2,3,0), (4,5,6,0), (7,8,9,10),
+        (11,12,13,0), (0,14,15,0), (0,16,0,0)),
+    19:((0,1,2,3,0), (0,4,5,6,7), (8,9,10,11,12),
+        (0,13,14,15,16), (0,17,18,19,0)),
+    37:((0,1,2,3,4,0,0), (0,5,6,7,8,9,0), (10,11,12,13,14,15,0),
+        (16,17,18,19,20,21,22), (23,24,25,26,27,28,0),
+        (0,29,30,31,32,33,0), (0,34,35,36,37,0,0)),
+  }
   if any(k not in unit.__dict__ for k in ["n"]):
-    return ("""Hex colouring tiling requires n to be supplied.""")
-  hexagon = tiling_utils.get_regular_polygon(unit.spacing / np.sqrt(unit.n), 6)
-  hexagon = affine.rotate(hexagon, 30, origin = (0, 0))
-  bounds = hexagon.bounds
-  # most distance offsets in these tilings conveniently expressed in terms of
-  # half the width and one quarter the height of point-up hexagons
-  w = (bounds[2] - bounds[0]) / 2
-  h = (bounds[3] - bounds[1]) / 4
-  match unit.n:
-    case 2:
-      # Pair of point up hexes sideways displaced by width of a hex
-      # Vectors are rectangular
-      hexes = [affine.translate(hexagon, dx, 0) for dx in [-w, w]]
-      unit.setup_vectors((w, 3*h), (4*w, 0))
-    case 3:
-      #  b
-      # c a
-      # Copy and translate to alternate corners
-      corners = [p for i, p in enumerate(hexagon.exterior.coords)
-                 if i in (0, 2, 4)]
-      hexes = [affine.translate(hexagon, p[0], p[1]) for p in corners]
-      unit.setup_vectors((0, 6*h), (3*w,  3*h), (3*w, -3*h))
-    case 4:
-      # Point up hex at '*' displaced to 4 positions:
-      #  b
-      # c a
-      #  d
-      tr = [(w, 0), (0, 3*h), (-w, 0), (0, -3*h)]
-      hexes = [affine.translate(hexagon, v[0], v[1]) for v in tr]
-      unit.setup_vectors((2*w, 6*h), (2*w, -6*h))
-    case 5:
-      # a b c
-      #  d e
-      tr = [(-2*w, h), (0, h), (2*w, h), (-w, -2*h), (w, -2*h)]
-      hexes = [affine.translate(hexagon, v[0], v[1]) for v in tr]
-      unit.setup_vectors((0, 6*h), (5*w, 3*h), (5*w, -3*h))
-    case 6:
-      # a b c
-      #  d e f
-      tr = [(-5*w/2,  3*h/2), (-w/2,  3*h/2), (3*w/2,  3*h/2),
-            (-3*w/2, -3*h/2), ( w/2, -3*h/2), (5*w/2, -3*h/2)]
-      hexes = [affine.translate(hexagon, v[0], v[1]) for v in tr]
-      unit.setup_vectors((0, 6*h), (6*w, 0))
-    case 7:  # the 'H3' tile
-      #  a b
-      # c d e
-      #  f g
-      offsets = [(-w,  3*h), (w,  3*h),
-          (-2*w, 0),     (0, 0),    (2*w, 0),
-                 (-w, -3*h), (w, -3*h) ]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((w, 9*h), (5*w, 3*h), (4*w, -6*h))
-    case 8:
-      #  a b
-      # c d e
-      #  f g
-      #   h
-      offsets = [(-w,  3*h),    ( w,  3*h),
-          (-2*w, 0),     (0,    0),     ( 2*w, 0),
-                 (-w, -3*h),    ( w, -3*h),
-                         (0, -6*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((0, 12*h), (4*w, 6*h), (4*w, -6*h))
-    case 9:
-      #   a
-      #  b c
-      # d e f
-      #  g h
-      #   i
-      offsets = [      (0,   6*h),
-               (-w,  3*h),    (w,  3*h),
-        (-2*w, 0),     (0,    0),    ( 2*w, 0),
-               (-w, -3*h),    (w, -3*h),
-                       (0, -6*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((3*w, 9*h), (3*w, -9*h))
-    case 10:
-      #  a b c
-      # d e f g
-      #  h i j
-      offsets = [(-2*w,  3*h),  (0,  3*h), (2*w,  3*h),
-          (-3*w, 0),       (-w, 0),    (w, 0),      (3*w, 0),
-                 (-2*w, -3*h),  (0, -3*h), (2*w, -3*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((w, 9*h), (7*w, 3*h), (6*w, -6*h))
-    case 11:
-      # a b c d
-      #  e f g
-      # h i j k
-      offsets = [(-3*w,  3*h),    (-w,  3*h), (w,  3*h),   (3*w, 3*h),
-                           (-2*w, 0),     (0, 0),    (2*w, 0),
-                 (-3*w, -3*h),    (-w, -3*h), (w, -3*h),   (3*w, -3*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((w, 9*h), (8*w, 6*h), (7*w, -3*h))
-    case 12:
-      #   a b c d
-      #  e f g h
-      # i j k l
-      offsets = [(-2*w,  3*h), (   0,  3*h), (2*w,  3*h), (4*w,  3*h),
-                 (-3*w,    0), (  -w,    0), (  w,    0), (3*w,    0),
-                 (-4*w, -3*h), (-2*w, -3*h), (  0, -3*h), (2*w, -3*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((3*w, 9*h), (8*w, 0), (5*w, -9*h))
-    case 13:
-      #  a b c d
-      # e f g h i
-      #  j k l m
-      offsets = [
-             (-3*w,  3*h),    (-w,  3*h), (w,  3*h),    (3*w,  3*h),
-      (-4*w, 0),       (-2*w, 0),     (0, 0),    ( 2*w, 0),      (4*w, 0),
-             (-3*w, -3*h),    (-w, -3*h), (w, -3*h),    (3*w, -3*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((w, 9*h), (9*w, 3*h), (8*w, -6*h))
-    case 14:
-      #   a b c
-      #  d e f g
-      # h i j k
-      #  l m n
-      offsets = [
-                          (-3*w/2,  9*h/2), (  w/2,  9*h/2), ( 5*w/2,  9*h/2),
-        (-5*w/2,  3*h/2), (  -w/2,  3*h/2), (3*w/2,  3*h/2), ( 7*w/2,  3*h/2),
-        (-7*w/2, -3*h/2), (-3*w/2, -3*h/2), (  w/2, -3*h/2), ( 5*w/2, -3*h/2),
-        (-5*w/2, -9*h/2), (  -w/2, -9*h/2), (3*w/2, -9*h/2)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((2*w, 12*h), (8*w, 6*h), (6*w, -6*h))
-    case 15:
-      #   a b c d e
-      #  f g h i j
-      # k l m n o
-      offsets = [
-        (-3*w,  3*h), (  -w,  3*h), ( w,  3*h), (3*w,  3*h), (5*w,  3*h),
-        (-4*w,    0), (-2*w,    0), ( 0,    0), (2*w,    0), (4*w,    0),
-        (-5*w, -3*h), (-3*w, -3*h), (-w, -3*h), (  w, -3*h), (3*w, -3*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((3*w, 9*h), (10*w, 0))
-    case 16:
-      #    a
-      #   b c
-      #  d e f
-      # g h i j
-      #  k l m
-      #   n o
-      #    p
-      offsets = [              (0,  9*h),
-                       (-w,  6*h),    (w,  6*h),
-             (-2*w,  3*h),     (0,  3*h),    ( 2*w,  3*h),
-      (-3*w, 0),       (-w,    0),    ( w,   0),       ( 3*w, 0),
-             (-2*w, -3*h),     (0, -3*h),    ( 2*w, -3*h),
-                       (-w, -6*h),    (w, -6*h),
-                               (0, -9*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      unit.setup_vectors((4*w, 12*h), (4*w, -12*h))
-    case 19:
-      #    a b c
-      #   l m n d
-      #  k r s o e
-      #   j q p f
-      #    i h g
-      offsets = [      (-2*w,  6*h), (0,  6*h), (2*w,  6*h),
-               (-3*w,  3*h), (-w,  3*h), ( w,  3*h), ( 3*w,  3*h),
-           (-4*w,  0), (-2*w,    0), (0,    0), (2*w,    0), ( 4*w,  0),
-               (-3*w, -3*h), (-w, -3*h), ( w, -3*h), ( 3*w, -3*h),
-                       (-2*w, -6*h), (0, -6*h), (2*w, -6*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      reordered = [
-        0, 1, 2, 6, 11, 15, 18, 17, 16, 12, 7, 3, 4, 5, 10, 14, 13, 8, 9]
-      hexes = [hexes[i] for i in reordered]
-      unit.setup_vectors((w, 15*h), (8*w, 6*h), (7*w, -9*h))
-    case 37:
-      #    A B C D
-      #   g h i j E
-      #  f s t u k F
-      # e r y z v l G
-      #  d q x w m H
-      #   c p o n I
-      #    b a K J 
-      offsets = [ (-3*w, 9*h), (-w, 9*h), (w, 9*h), (3*w, 9*h),
-              (-4*w, 6*h), (-2*w, 6*h), (0, 6*h), (2*w, 6*h), ( 4*w, 6*h),
-          (-5*w, 3*h), (-3*w, 3*h), (-w, 3*h), (w, 3*h), (3*w, 3*h), (5*w, 3*h), 
-      (-6*w, 0), (-4*w, 0), (-2*w, 0), (0, 0), (2*w, 0), (4*w, 0), (6*w, 0),  
-          (-5*w, -3*h), (-3*w, -3*h), (-w, -3*h), (w, -3*h), (3*w, -3*h), (5*w, -3*h), 
-               (-4*w, -6*h), (-2*w, -6*h), (0, -6*h), (2*w, -6*h), (4*w, -6*h),
-                       (-3*w, -9*h), (-w, -9*h), (w, -9*h), (3*w, -9*h)]
-      hexes = [affine.translate(hexagon, dx, dy) for dx, dy in offsets]
-      reordered = [0, 1, 2, 3, 8, 14, 21, 27, 32, 36, 35, 34, 33,
-                   28, 22, 15, 9, 4, 5, 6, 7, 13, 20, 26, 31, 30,
-                   29, 23, 16, 10, 11, 12, 19, 25, 24, 17, 18]
-      hexes = [hexes[i] for i in reordered]
-      unit.setup_vectors((w, 21*h), (11*w, 9*h), (10*w, -12*h))
-    case _:
-      return (f"""{unit.n}-colouring of hexes is not supported.
-              Try a number between 2 and 16, or 19, or 37.""")
-  unit.tiles = gpd.GeoDataFrame(
-    data = {"tile_id": [
-      *list(TILE_IDS),
-      *["".join(x) for x in itertools.product(
-        TILE_IDS, TILE_IDS)]][:unit.n]},
-    crs = unit.crs,
-    geometry = gpd.GeoSeries(hexes))
-  return None
+    return "Hex colouring tiling requires n to be supplied."
+  unit.tiling_type = "polyform"
+  unit.__dict__["form"] = "hexagon"
+  if unit.n in HEX_COLOURINGS:
+    unit.__dict__["pattern"] = HEX_COLOURINGS[unit.n]
+    _polyform_tilings._setup_tile_unit(unit)
+    return None
+  return (f"""{unit.n}-colouring of hexagons is not currently supported.
+           Try creating a polyform tiling instead.""")
 
 
 def _setup_grid(unit:TileUnit) -> str|None:
@@ -925,18 +781,6 @@ def _setup_grid(unit:TileUnit) -> str|None:
   return None
 
 
-def _get_square_colouring_squares(
-      offsets:list[tuple[float]], sf:float) -> list[geom.Polygon]:
-  vx0 = np.mean([x for x,y in offsets])
-  vy0 = np.mean([y for x,y in offsets])
-  sq = tiling_utils.get_regular_polygon(sf, 4)
-  return [affine.translate(sq, sf * (v[0] - vx0), sf * (v[1] - vy0))
-          for v in offsets]
-
-def _setup_vectors(unit:TileUnit, sf:float, *args) -> None:
-  unit.setup_vectors(*[[sf * x for x in v] for v in args])
-
-
 def _setup_square_colouring(unit:TileUnit) -> str|None:
   """Set up colourings of a regular array of squares.
 
@@ -946,51 +790,26 @@ def _setup_square_colouring(unit:TileUnit) -> str|None:
     unit (TileUnit):  the TileUnit to setup.
 
   """
+  SQUARE_COLOURINGS = {
+    2: ((1,2),), 3: ((1,0), (2,3)), 4: ((1,2), (3,4)),
+    5: ((0,1,0), (2,3,4), (0,5,0)), 6: ((1,2,0), (3,4,5), (0,6,0)),
+    7: ((1,2,0), (3,4,5), (0,6,7)), 8: ((1,2,3), (4,5,6), (7,8,9)),
+    9: ((1,2,3), (4,5,6), (7,8,9)),
+    16: tuple(tuple(x for x in range(1, 17)[i:j])
+              for i, j in itertools.pairwise(range(0, 17, 4))),
+    25: tuple(tuple(x for x in range(1, 26)[i:j])
+              for i, j in itertools.pairwise(range(0, 26, 5))),
+  }
   if any(k not in unit.__dict__ for k in ["n"]):
     return "Square colouring tiling requires n to be supplied."
-  s = unit.spacing / np.sqrt(unit.n)
-  match unit.n:
-    case 2:
-      squares = _get_square_colouring_squares([(0,0), (1,0)], s)
-      _setup_vectors(unit, s, (2,0), (0,1))
-    case 3: # translation of squares for backward compatibility at present
-      squares = [affine.translate(sq, -s/6, -s/6) for sq in
-                 _get_square_colouring_squares([(0,1),
-                                                (0,0), (1,0)], s)]
-      _setup_vectors(unit, s, (1,1), (-1,2), (2,-1))
-    case 5:
-      squares = _get_square_colouring_squares([       (1,2),
-                                               (0,1), (1,1), (2,1),
-                                                      (1,0)], s)
-      _setup_vectors(unit, s, (1,2), (2,-1))
-    case 6:
-      squares = _get_square_colouring_squares([(0,2), (1,2),
-                                               (0,1), (1,1), (2,1),
-                                                      (1,0)], s)
-      _setup_vectors(unit, s, (0,3), (2,1), (2,-2))
-    case 7:
-      squares = _get_square_colouring_squares([(0,2), (1,2),
-                                               (0,1), (1,1), (2,1),
-                                                      (1,0), (2,0)], s)
-      _setup_vectors(unit, s, (2,1), (3,-2), (1,-3))
-    case 8:
-      squares = _get_square_colouring_squares([(0,2), (1,2), (2,2),
-                                               (0,1), (1,1), (2,1),
-                                               (0,0), (1,0)], s)
-      _setup_vectors(unit, s, (1,3), (3,1), (2,-2))
-    case 4 | 9 | 16 | 25: # delegate to grid constructor
-      unit.nrows, unit.ncols = int(np.sqrt(unit.n)), int(np.sqrt(unit.n))
-      _setup_grid(unit)
-      return None
-    case _:
-      return (f"""{unit.n}-colouring of squares is not supported.
-              Try a number between 2 and 9, 16, or 25.""")
-
-  unit.tiles = gpd.GeoDataFrame(
-    data = {"tile_id": list(TILE_IDS)[:unit.n]},
-    crs = unit.crs,
-    geometry = gpd.GeoSeries(squares))
-  return None
+  unit.tiling_type = "polyform"
+  unit.__dict__["form"] = "square"
+  if unit.n in SQUARE_COLOURINGS:
+    unit.__dict__["pattern"] = SQUARE_COLOURINGS[unit.n]
+    _polyform_tilings._setup_tile_unit(unit)
+    return None
+  return (f"""{unit.n}-colouring of squares is not currently supported.
+           Try creating a polyform tiling instead.""")
 
 
 def _get_corners_and_mid_points(

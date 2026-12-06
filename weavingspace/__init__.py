@@ -6,6 +6,7 @@ from ._loom import *
 from ._weave_grid import *
 from .tileable import *
 from ._regular_tilings import *
+from ._polyform_tilings import *
 from ._tiling_geometries import *
 from .tile_unit import *
 from .weave_matrices import *
