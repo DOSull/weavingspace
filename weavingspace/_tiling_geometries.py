@@ -27,21 +27,20 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
   from weavingspace import TileUnit
+
 import itertools
-import math
 import string
 
 import geopandas as gpd
 import numpy as np
 import shapely.affinity as affine
 import shapely.geometry as geom
-from shapely import line_interpolate_point
 
 from weavingspace import (
   TileShape,
-  tiling_utils,
   _polyform_tilings,
-  _regular_tilings
+  _regular_tilings,
+  tiling_utils,
 )
 
 TILE_IDS = [
@@ -199,8 +198,8 @@ def _setup_regular_tile_unit(unit:TileUnit) -> str|None:
 
   for details.
 
-  This delegating function is also a pass-through for 'chavey' tilings which are
-  now delgated to _regular_tilings.py.
+  This function is delegated by _setup_chavey and _setup_2_uniform to create
+  those tilings now.
 
   Returns:
     str|None: str if there is some error to report. None if all is OK.
@@ -214,10 +213,188 @@ def _setup_regular_tile_unit(unit:TileUnit) -> str|None:
   return _regular_tilings._setup_tile_unit(unit)
 
 
+def _setup_chavey(unit:TileUnit) -> str|None:
+  """Set up a selection of k-regular tilings by polygons.
+
+  Tilings are from:
+
+  Chavey DP. 1989. Tilings by regular polygons—II: A catalog of tilings.
+    Computers & Mathematics with Applications. 17(1-3) 149-165.
+    https://doi.org/10.1016/0898-1221(89)90156-9.
+
+  The 'code' letters (alphabetical) are entirely made up and arbitrary as the
+  vertex degree based codes offered by Chavey are impossible to make sensible
+  use of. See https://www.biglist-tilings.com/ for another approach, which it
+  would be interesting to see developed into something a little more coherent!
+
+  NOTE: Not sure that these should be called 'chavey' - more a grab bag for a
+  bunch of other tilings. Unfortunately, their proper codes are unwieldy such as
+  3.3.3.4.4;3.3.4.3.4;4.4.4.4.
+  """
+  CHAVEY_LOOKUP = { # from Sá e Sá where possible
+    "a": "stu",   "b": "nps_1", "c": "np_3",  "d": "tu_1",  "e": "uw_2",
+    "f": "vw_2",  "g": "t3058", "h": "pu_1",  "i": "uw_1",  "j": "pt",
+    "k": "tuw_1", "l": "qr",    "m": "luw_1", "n": "hp_1",  "o": "gm_1",
+    "p": "ptu_1", "q": "t4107", "r": "lw",    "s": "tuw_5", "t": "lmst",
+    "u": "lmu",
+  }
+
+  if any(k not in unit.__dict__ for k in ["code"]):
+    return "Chavey tilings require a letter code to be be supplied."
+  if unit.code in CHAVEY_LOOKUP:
+    unit.code = CHAVEY_LOOKUP[unit.code]
+    unit.tiling_type = "regular"
+    _setup_regular_tile_unit(unit)
+  else:
+    unit.base_shape = TileShape.HEXAGON
+    return "No valid Chavey tiling code ('a' to 'u') supplied."
+  return None
+
+
+def _setup_2_uniform(unit:TileUnit) -> str|None:
+  """Return a 2-uniform tiling."""
+  if any(k not in unit.__dict__ for k in ["id"]):
+    return "2-uniform tilings require an id number from 1 to 20 be supplied."
+  if unit.id in range(1, 21):
+    unit.tiling_type = "regular"
+    unit.code = f"t{2000 + unit.id}"
+    _setup_regular_tile_unit(unit)
+  else:
+    unit.base_shape = TileShape.HEXAGON
+    return "No valid 2-uniform id supplied."
+  return None
+
+
 def _setup_polyform_tile_unit(unit:TileUnit) -> str|None:
+  """Set up a tile unit based on colouring a polyform.
+
+  This function is delegated by _setup_hex_colouring, _setup_square_colouring,
+  and _setup_crosses.
+
+  Returns:
+    str|None: str if there is some error to report. None if all is OK.
+
+  """
   if any(k not in unit.__dict__ for k in ["form", "pattern"]):
     return ("""Polyform tiling requires form and pattern parameters.""")
   return _polyform_tilings._setup_tile_unit(unit)
+
+
+def _setup_square_colouring(unit:TileUnit) -> str|None:
+  """Set up colourings of a regular array of squares.
+
+  The supplied unit must have unit.n set.
+
+  Args:
+    unit (TileUnit):  the TileUnit to setup.
+
+  """
+  SQUARE_COLOURINGS = {
+    2: ((1,2),),
+    3: ((1,0), (2,3)),
+    4: ((1,2), (3,4)),
+    5: ((0,1,0), (2,3,4), (0,5,0)),
+    6: ((1,2,0), (3,4,5), (0,6,0)),
+    7: ((1,2,0), (3,4,5), (0,6,7)),
+    8: ((1,2,3), (4,5,6), (7,8,9)),
+    9: ((1,2,3), (4,5,6), (7,8,9)),
+    16: tuple(tuple(x for x in range(1, 17)[i:j])
+              for i, j in itertools.pairwise(range(0, 17, 4))),
+    25: tuple(tuple(x for x in range(1, 26)[i:j])
+              for i, j in itertools.pairwise(range(0, 26, 5))),
+  }
+  if any(k not in unit.__dict__ for k in ["n"]):
+    return "Square colouring tiling requires n to be supplied."
+  unit.tiling_type = "polyform"
+  unit.__dict__["form"] = "square"
+  if unit.n in SQUARE_COLOURINGS:
+    unit.__dict__["pattern"] = SQUARE_COLOURINGS[unit.n]
+    _polyform_tilings._setup_tile_unit(unit)
+    return None
+  return (f"""{unit.n}-colouring of squares is not currently supported.
+           Try creating a polyform tiling instead.""")
+
+
+def _setup_hex_colouring(unit:TileUnit) -> str|None:
+  """Set up colourings of a regular array of hexagons.
+
+  The supplied unit must have unit.n set.
+
+  Args:
+    unit (TileUnit):  the TileUnit to setup.
+
+  """
+  HEX_COLOURINGS = {
+    2: ((1,2),),
+    3: ((1,0), (2,3)),
+    4: ((1,0), (2,3), (4,0)),
+    5: ((1,2,3), (0,4,5)),
+    6: ((1,2,3,0), (0,4,5,6)),
+    7: ((1,2,0), (3,4,5), (6,7,0)),
+    8: ((1,2,0), (3,4,5), (6,7,0), (0,8,0)),
+    9: ((0,1,0), (0,2,3), (4,5,6), (0,7,8), (0,9,0)),
+    10:((1,2,3,0),(4,5,6,7), (8,9,10,0)),
+    11:((1,2,3,4),(0,5,6,7), (8,9,10,11)),
+    12:((0,1,2,3,4),(0,5,6,7,8), (9,10,11,12,0)),
+    13:((1,2,3,4,0),(5,6,7,8,9), (10,11,12,13,0)),
+    14:((0,1,2,3,0),(0,4,5,6,7), (8,9,10,11,0), (0,12,13,14,0)),
+    15:((0,1,2,3,4,5),(0,6,7,8,9,10), (11,12,13,14,15,0)),
+    16:((0,1,0,0), (0,2,3,0), (4,5,6,0), (7,8,9,10),
+        (11,12,13,0), (0,14,15,0), (0,16,0,0)),
+    19:((0,1,2,3,0), (0,12,13,14,4), (11,18,19,15,5),
+        (0,10,17,16,6), (0,9,8,7,0)),
+    37:((0,1,2,3,4,0,0), (0,18,19,20,21,5,0), (17,30,31,32,22,6,0),
+        (16,29,36,37,33,23,7), (15,28,35,34,24,8,0),
+        (0,14,27,26,25,9,0), (0,13,12,11,10,0,0)),
+  }
+  if any(k not in unit.__dict__ for k in ["n"]):
+    return "Hex colouring tiling requires n to be supplied."
+  unit.tiling_type = "polyform"
+  unit.__dict__["form"] = "hexagon"
+  if unit.n in HEX_COLOURINGS:
+    unit.__dict__["pattern"] = HEX_COLOURINGS[unit.n]
+    _polyform_tilings._setup_tile_unit(unit)
+    return None
+  return (f"""{unit.n}-colouring of hexagons is not currently supported.
+           Try creating a polyform tiling instead.""")
+
+
+def _setup_crosses(unit:TileUnit) -> str|None:
+  """Tilings by varying numbers of crosses.
+
+  The supplied unit should have n set. The specific arrangements used are
+  more or less arbitrary, worked out on inkscape and/or with pencil and paper.
+  There is probably an algorithmic way to relate the arrangement of crosses
+  and the tiling translation vectors, but this is fine for now.
+
+  Args:
+    unit (TileUnit):  the TileUnit to setup.
+
+  """
+  CROSSES = {
+    2: ((0,1,0,0,0), (1,1,1,2,0), (0,1,2,2,2), (0,0,0,2,0)),
+    3: ((0,0,1,0,0,0), (0,1,1,1,2,0), (0,3,1,2,2,2),
+        (3,3,3,0,2,0), (0,3,0,0,0,0)),
+    4: ((0,0,1,0,0,0), (0,1,1,1,2,0), (0,3,1,2,2,2),
+        (3,3,3,4,2,0), (0,3,4,4,4,0), (0,0,0,4,0,0)),
+    5: ((0,0,0,0,5,0,0), (0,4,0,5,5,5,0), (4,4,4,1,5,0,0), (0,4,1,1,1,2,0),
+        (0,0,3,1,2,2,2), (0,3,3,3,0,2,0), (0,0,3,0,0,0,0)),
+    6: ((0,0,0,5,0,0,0), (0,0,5,5,5,6,0), (0,0,1,5,6,6,6), (0,1,1,1,2,6,0),
+        (0,3,1,2,2,2,0), (3,3,3,4,2,0,0), (0,3,4,4,4,0,0), (0,0,0,4,0,0,0)),
+    7: ((0,0,6,0,0,0,0), (0,6,6,6,5,0,0), (0,4,6,5,5,5,0),
+        (4,4,4,1,5,0,0), (0,4,1,1,1,2,0), (0,0,3,1,2,2,2),
+        (0,3,3,3,7,2,0), (0,0,3,7,7,7,0), (0,0,0,0,7,0,0)),
+  }
+  if any(k not in unit.__dict__ for k in ["n"]):
+    return "Cross tiling requires n to be supplied."
+  unit.tiling_type = "polyform"
+  unit.__dict__["form"] = "square"
+  if unit.n in CROSSES:
+    unit.__dict__["pattern"] = CROSSES[unit.n]
+    _polyform_tilings._setup_tile_unit(unit)
+    return None
+  return (f"""{unit.n} crosses is not currently supported.
+           Try creating a polyform tiling instead.""")
 
 
 def _setup_hex_slice(unit:TileUnit) -> str|None:
@@ -297,63 +474,6 @@ def _setup_stripes(unit:TileUnit) -> str|None:
     crs = unit.crs,
     geometry = gpd.GeoSeries(stripes))
   unit.setup_vectors((unit.spacing, 0), (0, unit.spacing))
-  return None
-
-
-def _setup_crosses(unit:TileUnit) -> str|None:
-  """Tilings by varying numbers of crosses.
-
-  The supplied unit should have n set. The specific arrangements used are
-  more or less arbitrary, worked out on inkscape and/or with pencil and paper.
-  There is probably an algorithmic way to relate the arrangement of crosses
-  and the tiling translation vectors, but this is fine for now.
-
-  Args:
-    unit (TileUnit):  the TileUnit to setup.
-
-  """
-  if any(k not in unit.__dict__ for k in ["n"]):
-    return ("""Crosses tiling requires n to be supplied.""")
-  x = unit.spacing / np.sqrt(unit.n * 5)
-  cross = geom.Polygon([
-      (-x/2, -x/2), (-3*x/2,   -x/2), (-3*x/2,    x/2),
-      (-x/2,  x/2), (  -x/2,  3*x/2), (   x/2,  3*x/2),
-      ( x/2,  x/2), ( 3*x/2,    x/2), ( 3*x/2,   -x/2),
-      ( x/2, -x/2), (   x/2, -3*x/2), (  -x/2, -3*x/2)])
-  match unit.n:
-    case 2:
-      trans = [(-x/2, -x), (x/2, x)]
-      parts = [affine.translate(cross, dx, dy) for dx, dy in trans]
-      unit.setup_vectors((-3*x, -x), (-x, 3*x))
-    case 3:
-      trans = [(-x, -2*x), (0, 0), (x, 2*x)]
-      parts = [affine.translate(cross, dx, dy) for dx, dy in trans]
-      unit.setup_vectors((-x, 3*x), (4*x, 3*x))
-    case 4:
-      trans = [(3*x/2, x/2), (x/2, -3*x/2), (-3*x/2, -x/2), (-x/2, 3*x/2)]
-      parts = [affine.translate(cross, dx, dy) for dx, dy in trans]
-      unit.setup_vectors((-4*x, -3*x), (-4*x,  2*x), (0,  5*x))
-    case 5:
-      trans = [(0, 0), (x, 2*x), (2*x, -x), (-x, -2*x), (-2*x, x)]
-      parts = [affine.translate(cross, dx, dy) for dx, dy in trans]
-      unit.setup_vectors((-5*x, 0), (0,  5*x))
-    case 6:
-      trans = [(-2*x, -3*x/2), (-x,  x/2), (0,  5*x/2),
-               ( 2*x,  3*x/2), ( x, -x/2), (0, -5*x/2)]
-      parts = [affine.translate(cross, dx, dy) for dx, dy in trans]
-      unit.setup_vectors((-3*x, -6*x), (-5*x, 0), (-2*x,  6*x))
-    case 7:
-      trans = [(0, 0), (-x, -2*x), (-2*x,  x), (-x,  3*x),
-                       ( x,  2*x), ( 2*x, -x), ( x, -3*x)]
-      parts = [affine.translate(cross, dx, dy) for dx, dy in trans]
-      unit.setup_vectors((-4*x, -3*x), (-5*x,  5*x), (-x,  8*x))
-    case _:
-      return (f"""a {unit.n} crosses tiling is not implemented.
-              Try a number between 2 and 7.""")
-  unit.tiles = gpd.GeoDataFrame(
-    data = {"tile_id": list(TILE_IDS)[:unit.n]},
-    crs = unit.crs,
-    geometry = gpd.GeoSeries(parts))
   return None
 
 
@@ -709,46 +829,6 @@ def _setup_archimedean_4_8_8(unit:TileUnit) -> None:
     geometry = gpd.GeoSeries(polys))
 
 
-def _setup_hex_colouring(unit:TileUnit) -> str|None:
-  """Set up colourings of a regular array of hexagons.
-
-  The supplied unit must have unit.n set.
-
-  Args:
-    unit (TileUnit):  the TileUnit to setup.
-
-  """
-  HEX_COLOURINGS = {
-    2: ((1,2),), 3: ((1,0), (2,3)), 4: ((1,0), (2,3), (4,0)),
-    5: ((1,2,3), (0,4,5)), 6: ((1,2,3,0), (0,4,5,6)),
-    7: ((1,2,0), (3,4,5), (6,7,0)), 8: ((1,2,0), (3,4,5), (6,7,0), (0,8,0)),
-    9: ((0,1,0), (0,2,3), (4,5,6), (0,7,8), (0,9,0)),
-    10:((1,2,3,0),(4,5,6,7), (8,9,10,0)),
-    11:((1,2,3,4),(0,5,6,7), (8,9,10,11)),
-    12:((0,1,2,3,4),(0,5,6,7,8), (9,10,11,12,0)),
-    13:((1,2,3,4,0),(5,6,7,8,9), (10,11,12,13,0)),
-    14:((0,1,2,3,0),(0,4,5,6,7), (8,9,10,11,0), (0,12,13,14,0)),
-    15:((0,1,2,3,4,5),(0,6,7,8,9,10), (11,12,13,14,15,0)),
-    16:((0,1,0,0), (0,2,3,0), (4,5,6,0), (7,8,9,10),
-        (11,12,13,0), (0,14,15,0), (0,16,0,0)),
-    19:((0,1,2,3,0), (0,4,5,6,7), (8,9,10,11,12),
-        (0,13,14,15,16), (0,17,18,19,0)),
-    37:((0,1,2,3,4,0,0), (0,5,6,7,8,9,0), (10,11,12,13,14,15,0),
-        (16,17,18,19,20,21,22), (23,24,25,26,27,28,0),
-        (0,29,30,31,32,33,0), (0,34,35,36,37,0,0)),
-  }
-  if any(k not in unit.__dict__ for k in ["n"]):
-    return "Hex colouring tiling requires n to be supplied."
-  unit.tiling_type = "polyform"
-  unit.__dict__["form"] = "hexagon"
-  if unit.n in HEX_COLOURINGS:
-    unit.__dict__["pattern"] = HEX_COLOURINGS[unit.n]
-    _polyform_tilings._setup_tile_unit(unit)
-    return None
-  return (f"""{unit.n}-colouring of hexagons is not currently supported.
-           Try creating a polyform tiling instead.""")
-
-
 def _setup_grid(unit:TileUnit) -> str|None:
   """Set up grid colouring of a regular array of squares.
 
@@ -779,37 +859,6 @@ def _setup_grid(unit:TileUnit) -> str|None:
     crs = unit.crs,
     geometry = gpd.GeoSeries(squares))
   return None
-
-
-def _setup_square_colouring(unit:TileUnit) -> str|None:
-  """Set up colourings of a regular array of squares.
-
-  The supplied unit must have unit.n set.
-
-  Args:
-    unit (TileUnit):  the TileUnit to setup.
-
-  """
-  SQUARE_COLOURINGS = {
-    2: ((1,2),), 3: ((1,0), (2,3)), 4: ((1,2), (3,4)),
-    5: ((0,1,0), (2,3,4), (0,5,0)), 6: ((1,2,0), (3,4,5), (0,6,0)),
-    7: ((1,2,0), (3,4,5), (0,6,7)), 8: ((1,2,3), (4,5,6), (7,8,9)),
-    9: ((1,2,3), (4,5,6), (7,8,9)),
-    16: tuple(tuple(x for x in range(1, 17)[i:j])
-              for i, j in itertools.pairwise(range(0, 17, 4))),
-    25: tuple(tuple(x for x in range(1, 26)[i:j])
-              for i, j in itertools.pairwise(range(0, 26, 5))),
-  }
-  if any(k not in unit.__dict__ for k in ["n"]):
-    return "Square colouring tiling requires n to be supplied."
-  unit.tiling_type = "polyform"
-  unit.__dict__["form"] = "square"
-  if unit.n in SQUARE_COLOURINGS:
-    unit.__dict__["pattern"] = SQUARE_COLOURINGS[unit.n]
-    _polyform_tilings._setup_tile_unit(unit)
-    return None
-  return (f"""{unit.n}-colouring of squares is not currently supported.
-           Try creating a polyform tiling instead.""")
 
 
 def _get_corners_and_mid_points(
@@ -1374,55 +1423,3 @@ def _setup_star_polys_844(unit:TileUnit) -> None:
     data = {"tile_id": list("abcd")},
     geometry = gpd.GeoSeries(polys),
     crs = unit.crs)
-
-
-def _setup_chavey(unit:TileUnit) -> str|None:
-  """Set up a selection of k-regular tilings by polygons.
-
-  Tilings are from:
-
-  Chavey DP. 1989. Tilings by regular polygons—II: A catalog of tilings.
-    Computers & Mathematics with Applications. 17(1-3) 149-165.
-    https://doi.org/10.1016/0898-1221(89)90156-9.
-
-  The 'code' letters (alphabetical) are entirely made up and arbitrary as the
-  vertex degree based codes offered by Chavey are impossible to make sensible
-  use of. See https://www.biglist-tilings.com/ for another approach, which it
-  would be interesting to see developed into something a little more coherent!
-
-  NOTE: Not sure that these should be called 'chavey' - more of a grab bag for
-  a bunch of other tilings. Unfortunately, their proper codes are unwieldy such
-  as 3.3.3.4.4;3.3.4.3.4;4.4.4.4.
-  """
-  CHAVEY_LOOKUP = { # from Sá e Sá where possible
-    "a": "stu",   "b": "nps_1", "c": "np_3",  "d": "tu_1",  "e": "uw_2",
-    "f": "vw_2",  "g": "t3058", "h": "pu_1",  "i": "uw_1",  "j": "pt",
-    "k": "tuw_1", "l": "qr",    "m": "luw_1", "n": "hp_1",  "o": "gm_1",
-    "p": "ptu_1", "q": "t4107", "r": "lw",    "s": "tuw_5", "t": "lmst",
-    "u": "lmu",
-  }
-
-  if any(k not in unit.__dict__ for k in ["code"]):
-    return "Chavey tilings require a letter code to be be supplied."
-  if unit.code in CHAVEY_LOOKUP:
-    unit.code = CHAVEY_LOOKUP[unit.code]
-    unit.tiling_type = "regular"
-    _setup_regular_tile_unit(unit)
-  else:
-    unit.base_shape = TileShape.HEXAGON
-    return "No valid Chavey tiling code ('a' to 'u') supplied."
-  return None
-
-
-def _setup_2_uniform(unit:TileUnit) -> str|None:
-  """Return a 2-uniform tiling."""
-  if any(k not in unit.__dict__ for k in ["id"]):
-    return "2-uniform tilings require an id number from 1 to 20 be supplied."
-  if unit.id in range(1, 21):
-    unit.tiling_type = "regular"
-    unit.code = f"t{2000 + unit.id}"
-    _setup_regular_tile_unit(unit)
-  else:
-    unit.base_shape = TileShape.HEXAGON
-    return "No valid 2-uniform id supplied."
-  return None
